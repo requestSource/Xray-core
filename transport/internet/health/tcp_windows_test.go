@@ -130,3 +130,57 @@ func TestRSTMidstream(t *testing.T) {
 		t.Errorf("rst_midstream = %d, want 1", got)
 	}
 }
+
+// BenchmarkPollTick1000 is one poller tick over 1000 open loopback sockets (SIO_TCP_INFO v0 on each).
+func BenchmarkPollTick1000(b *testing.B) {
+	m, _ := statsManager()
+	o := NewOutbound(m, "b", KindStream)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	common.Must(err)
+	defer ln.Close()
+	servers := make(chan net.Conn, 1000)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			servers <- c
+		}
+	}()
+	conns := make([]*tcpConn, 0, 1000)
+	accepted := make([]net.Conn, 0, 1000)
+	for i := 0; i < 1000; i++ {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		common.Must(err)
+		accepted = append(accepted, <-servers)
+		tc := newTCPConn(o, c.(*net.TCPConn)).(*tcpConn)
+		tc.opened = -int64(pollInterval) // older than a poll interval
+		tc.Write([]byte("x"))
+		conns = append(conns, tc)
+	}
+	defer func() {
+		// servers close first: TIME_WAIT stays on the listener's port, not on 1000 ephemeral ports
+		for _, c := range accepted {
+			c.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+	var s snapshot
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.tick()
+	}
+	b.StopTimer()
+	var samples int64
+	for _, c := range o.rtt {
+		samples += c.Value()
+	}
+	if samples < int64(b.N)*1000 { // the background poller may add its own ticks
+		b.Fatalf("RTT samples = %d, want %d: sockets were not read", samples, b.N*1000)
+	}
+}

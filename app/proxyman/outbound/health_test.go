@@ -150,3 +150,7 @@ func TestHealthNotOnDirect(t *testing.T) {
 		t.Errorf("freedom outbound has health counters: %v", got)
 	}
 }
+
+func BenchmarkDialCopyHealthOn(b *testing.B) {
+	benchDialCopy(b, &policy.SystemPolicy_Stats{OutboundUplink: true, OutboundDownlink: true, Health: true})
+}

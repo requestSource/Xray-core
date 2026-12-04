@@ -209,58 +209,72 @@ func unregister(del func()) {
 func pollLoop(interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
-	var socks []*tcpConn
-	var streams []*stream
-	var quics []*quicConn
-	var wgs []*wgDevice
+	var s snapshot
 	for range t.C {
-		socks, streams, quics, wgs = socks[:0], streams[:0], quics[:0], wgs[:0]
-		registry.Lock()
-		for w := range registry.socks {
-			if c := w.Value(); c != nil {
-				socks = append(socks, c)
-			} else {
-				delete(registry.socks, w)
-			}
-		}
-		for w := range registry.streams {
-			if s := w.Value(); s != nil {
-				streams = append(streams, s)
-			} else {
-				delete(registry.streams, w)
-			}
-		}
-		for q := range registry.quics {
-			quics = append(quics, q)
-		}
-		for d := range registry.wgs {
-			wgs = append(wgs, d)
-		}
-		if len(socks)+len(streams)+len(quics)+len(wgs) == 0 {
-			registry.running = false
-			registry.Unlock()
+		if !s.tick() {
 			return
 		}
-		registry.Unlock()
-
-		ts := now()
-		for _, c := range socks {
-			c.poll(ts)
-		}
-		for _, s := range streams {
-			s.poll(ts)
-		}
-		for _, q := range quics {
-			q.poll()
-		}
-		for _, d := range wgs {
-			d.poll()
-		}
-		clear(socks)
-		clear(streams)
-		clear(quics)
-		clear(wgs)
 	}
+}
+
+// snapshot is what one tick reads; its slices are reused from tick to tick.
+type snapshot struct {
+	socks   []*tcpConn
+	streams []*stream
+	quics   []*quicConn
+	wgs     []*wgDevice
+}
+
+// tick reads every live source once. It returns false, and marks the poller stopped, when nothing
+// is registered.
+func (s *snapshot) tick() bool {
+	s.socks, s.streams, s.quics, s.wgs = s.socks[:0], s.streams[:0], s.quics[:0], s.wgs[:0]
+	registry.Lock()
+	for w := range registry.socks {
+		if c := w.Value(); c != nil {
+			s.socks = append(s.socks, c)
+		} else {
+			delete(registry.socks, w)
+		}
+	}
+	for w := range registry.streams {
+		if st := w.Value(); st != nil {
+			s.streams = append(s.streams, st)
+		} else {
+			delete(registry.streams, w)
+		}
+	}
+	for q := range registry.quics {
+		s.quics = append(s.quics, q)
+	}
+	for d := range registry.wgs {
+		s.wgs = append(s.wgs, d)
+	}
+	if len(s.socks)+len(s.streams)+len(s.quics)+len(s.wgs) == 0 {
+		registry.running = false
+		registry.Unlock()
+		return false
+	}
+	registry.Unlock()
+
+	ts := now()
+	for _, c := range s.socks {
+		c.poll(ts)
+	}
+	for _, st := range s.streams {
+		st.poll(ts)
+	}
+	for _, q := range s.quics {
+		q.poll()
+	}
+	for _, d := range s.wgs {
+		d.poll()
+	}
+	clear(s.socks)
+	clear(s.streams)
+	clear(s.quics)
+	clear(s.wgs)
+	return true
 }
 
 func init() {

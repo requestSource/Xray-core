@@ -16,9 +16,13 @@ import (
 
 func newManager(t *testing.T) *stats.Manager {
 	t.Helper()
-	m, err := stats.NewManager(context.Background(), &stats.Config{})
+	m, err := statsManager()
 	common.Must(err)
 	return m
+}
+
+func statsManager() (*stats.Manager, error) {
+	return stats.NewManager(context.Background(), &stats.Config{})
 }
 
 func value(m *stats.Manager, tag, name string) int64 {
