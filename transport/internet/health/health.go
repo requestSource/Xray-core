@@ -54,6 +54,9 @@ var (
 	pollInterval = 5 * time.Second
 	// stallThreshold is how long a stream may wait for a downlink byte after an uplink write.
 	stallThreshold = 5 * time.Second
+	// stallDownMin is how much downlink the 2 s before a downlink gap must carry for the gap to count
+	// as stalls_down: a stream that was moving data, not one that finished a response and went idle.
+	stallDownMin int64 = 64 << 10
 
 	epoch = time.Now()
 	// now returns monotonic nanoseconds since epoch, always > 0.
@@ -75,6 +78,7 @@ type Outbound struct {
 	dialFail [numClasses]stats.Counter
 	rst      stats.Counter
 	stalls   stats.Counter
+	stallsDn stats.Counter
 
 	tcpOut, tcpRetrans, tcpTimeouts stats.Counter
 	quicSent, quicLost              stats.Counter
@@ -128,6 +132,7 @@ func NewOutbound(sm stats.Manager, tag string, kind Kind) *Outbound {
 		o.dialFail[i] = reg(classNames[i])
 	}
 	o.stalls = reg("stalls")
+	o.stallsDn = reg("stalls_down")
 	if kind == KindQUIC {
 		o.quicSent = reg("quic_pkts_sent")
 		o.quicLost = reg("quic_pkts_lost")

@@ -2,9 +2,12 @@ package health
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 	"weak"
 
 	xnet "github.com/xtls/xray-core/common/net"
@@ -39,7 +42,9 @@ func (o *Outbound) Dial(ctx context.Context, udp bool, dial func(context.Context
 		Connection:   conn,
 		ReadCounter:  &streamCounter{base: down, s: s, down: true},
 		WriteCounter: &streamCounter{base: up, s: s},
+		OnReadError:  s.onReadError,
 		OnClose: func() {
+			s.closing()
 			s.once.Do(func() {
 				s.check(now())
 				unregister(func() { delete(registry.streams, w) })
@@ -86,21 +91,89 @@ func isSocket(conn net.Conn) bool {
 // downlink byte; otherwise the time of the first such write << 1, with bit 0 set once the episode
 // was counted as a stall.
 type stream struct {
-	o     *Outbound
-	state atomic.Int64
-	once  sync.Once
+	o         *Outbound
+	state     atomic.Int64
+	once      sync.Once
+	lastWrite atomic.Int64
+	mu        sync.Mutex // guards down
+	down      downlink
+}
+
+// downlink is what stalls_down needs: the time of the newest downlink byte, the bytes of the
+// 250 ms slots up to it, and whether we are closing the stream ourselves.
+type downlink struct {
+	last    int64
+	slot    [8]int64
+	bytes   [8]int64
+	closing bool
+}
+
+const downSlot = int64(250 * time.Millisecond)
+
+func (d *downlink) add(ts, n int64) {
+	k := ts / downSlot
+	i := k % int64(len(d.slot))
+	if d.slot[i] != k {
+		d.slot[i], d.bytes[i] = k, 0
+	}
+	d.bytes[i] += n
+	d.last = ts
+}
+
+// before is the downlink of the 2 s up to and including the slot of t.
+func (d *downlink) before(t int64) (sum int64) {
+	k := t / downSlot
+	for i, slot := range d.slot {
+		if slot <= k && slot > k-int64(len(d.slot)) {
+			sum += d.bytes[i]
+		}
+	}
+	return sum
 }
 
 func (s *stream) onWrite() {
+	ts := now()
+	s.lastWrite.Store(ts)
 	if s.state.Load() == 0 {
-		s.state.CompareAndSwap(0, now()<<1)
+		s.state.CompareAndSwap(0, ts<<1)
 	}
 }
 
-func (s *stream) onRead() {
-	if old := s.state.Swap(0); old != 0 && old&1 == 0 && now()-old>>1 >= int64(stallThreshold) {
+func (s *stream) onRead(n int64) {
+	ts := now()
+	if old := s.state.Swap(0); old != 0 && old&1 == 0 && ts-old>>1 >= int64(stallThreshold) {
 		s.o.stalls.Add(1)
 	}
+	s.mu.Lock()
+	s.gapEnded(ts)
+	s.down.add(ts, n)
+	s.mu.Unlock()
+}
+
+// gapEnded counts stalls_down when the downlink resumes, or fails from the server side, after a
+// gap of stallThreshold with no uplink write in it, following a busy downlink. s.mu is held.
+func (s *stream) gapEnded(ts int64) {
+	d := &s.down
+	if d.last != 0 && !d.closing && ts-d.last >= int64(stallThreshold) && s.lastWrite.Load() <= d.last && d.before(d.last) >= stallDownMin {
+		s.o.stallsDn.Add(1)
+	}
+}
+
+// onReadError ends a downlink gap with an error: a clean EOF and our own close are not stalls.
+func (s *stream) onReadError(err error) {
+	if errors.Is(err, io.EOF) {
+		return
+	}
+	s.mu.Lock()
+	s.gapEnded(now())
+	s.down.last = 0
+	s.mu.Unlock()
+}
+
+func (s *stream) closing() {
+	s.mu.Lock()
+	s.down.closing = true
+	s.mu.Unlock()
 }
 
 // check counts a stall that is still going on at ts, once per episode.
@@ -139,7 +212,7 @@ func (c *streamCounter) Set(v int64) int64 {
 func (c *streamCounter) Add(d int64) int64 {
 	if d > 0 {
 		if c.down {
-			c.s.onRead()
+			c.s.onRead(d)
 		} else {
 			c.s.onWrite()
 		}

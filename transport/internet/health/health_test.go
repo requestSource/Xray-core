@@ -3,9 +3,11 @@ package health
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"runtime"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -115,7 +117,7 @@ func TestStallCountedOncePerEpisode(t *testing.T) {
 	// downlink answers in time: no stall
 	s.onWrite()
 	clock.Add(2 * sec)
-	s.onRead()
+	s.onRead(1)
 	s.check(now())
 
 	// uplink waits 6 s: the poll counts it once, the late answer and later polls do not
@@ -126,7 +128,7 @@ func TestStallCountedOncePerEpisode(t *testing.T) {
 	clock.Add(3 * sec)
 	s.check(now())
 	s.check(now())
-	s.onRead()
+	s.onRead(1)
 	s.check(now())
 	if got := value(m, "t", "stalls"); got != 1 {
 		t.Fatalf("stalls after a polled episode = %d, want 1", got)
@@ -135,7 +137,7 @@ func TestStallCountedOncePerEpisode(t *testing.T) {
 	// an episode that ends before a poll sees it is counted by the read
 	s.onWrite()
 	clock.Add(7 * sec)
-	s.onRead()
+	s.onRead(1)
 	s.check(now())
 	if got := value(m, "t", "stalls"); got != 2 {
 		t.Fatalf("stalls after a read-ended episode = %d, want 2", got)
@@ -150,6 +152,128 @@ func TestStallCountedOncePerEpisode(t *testing.T) {
 		t.Fatalf("stalls after a closed episode = %d, want 3", got)
 	}
 }
+
+func TestStallDownOncePerGap(t *testing.T) {
+	clock := fakeClock(t)
+	m := newManager(t)
+	o := NewOutbound(m, "g", KindStream)
+	ms := int64(time.Millisecond)
+	// busy downlink: 80 KiB in the 2 s before the gap
+	busy := func(s *stream) {
+		for range 8 {
+			clock.Add(200 * ms)
+			s.onRead(10 << 10)
+		}
+	}
+	want := int64(0)
+	check := func(what string, counted bool) {
+		t.Helper()
+		if counted {
+			want++
+		}
+		if got := value(m, "g", "stalls_down"); got != want {
+			t.Fatalf("%s: stalls_down = %d, want %d", what, got, want)
+		}
+	}
+
+	s := &stream{o: o}
+	busy(s)
+	clock.Add(5100 * ms)
+	s.onRead(1000)
+	check("resume after a 5 s gap", true)
+	clock.Add(100 * ms)
+	s.onRead(1000)
+	clock.Add(6000 * ms)
+	s.onRead(1000)
+	check("the same resume and a gap after a quiet downlink", false)
+
+	s = &stream{o: o}
+	busy(s)
+	clock.Add(4900 * ms)
+	s.onRead(1000)
+	check("a gap under 5 s", false)
+
+	s = &stream{o: o}
+	busy(s)
+	clock.Add(2000 * ms)
+	s.onWrite()
+	clock.Add(4000 * ms)
+	s.onRead(1000)
+	check("a gap with an uplink write in it", false)
+
+	s = &stream{o: o}
+	for range 8 {
+		clock.Add(200 * ms)
+		s.onRead(7 << 10)
+	}
+	clock.Add(6000 * ms)
+	s.onRead(1000)
+	check("a gap after 56 KiB", false)
+
+	s = &stream{o: o}
+	s.onRead(100 << 10)
+	clock.Add(2500 * ms)
+	s.onRead(1)
+	clock.Add(6000 * ms)
+	s.onRead(1)
+	check("a gap after a burst older than 2 s", false)
+
+	s = &stream{o: o}
+	busy(s)
+	clock.Add(6000 * ms)
+	s.onReadError(io.EOF)
+	check("a clean EOF after a gap", false)
+
+	s = &stream{o: o}
+	busy(s)
+	clock.Add(6000 * ms)
+	s.onReadError(syscall.ECONNRESET)
+	s.onReadError(syscall.ECONNRESET)
+	clock.Add(6000 * ms)
+	s.onRead(1)
+	check("a reset after a gap, counted once", true)
+
+	s = &stream{o: o}
+	busy(s)
+	clock.Add(6000 * ms)
+	s.closing()
+	s.onReadError(net.ErrClosed)
+	s.onRead(1)
+	check("our close after a gap", false)
+
+	// through the connection Dial returns
+	c, err := o.Dial(context.Background(), false, func(ctx context.Context) (stat.Connection, error) {
+		return &gapConn{}, nil
+	}, nil, nil)
+	common.Must(err)
+	buf := make([]byte, 10<<10)
+	for range 8 {
+		clock.Add(200 * ms)
+		c.Read(buf)
+	}
+	clock.Add(6000 * ms)
+	c.Read(buf)
+	check("resume through the connection", true)
+	clock.Add(6000 * ms)
+	c.Close()
+	c.Read(buf)
+	check("our close through the connection", false)
+}
+
+// gapConn reads full buffers until closed, then fails like a closed socket.
+type gapConn struct {
+	net.TCPConn
+	closed bool
+}
+
+func (c *gapConn) Read(b []byte) (int, error) {
+	if c.closed {
+		return 0, net.ErrClosed
+	}
+	return len(b), nil
+}
+
+func (c *gapConn) Close() error { c.closed = true; return nil }
 
 func TestDialCountsAndClassifies(t *testing.T) {
 	m := newManager(t)
