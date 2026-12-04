@@ -297,7 +297,7 @@ func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connecti
 	}
 
 	if h.health != nil {
-		return h.health.Dial(ctx, func(ctx context.Context) (stat.Connection, error) {
+		return h.health.Dial(ctx, dest.Network == net.Network_UDP, func(ctx context.Context) (stat.Connection, error) {
 			return internet.Dial(ctx, dest, h.streamSettings)
 		}, h.uplinkCounter, h.downlinkCounter)
 	}

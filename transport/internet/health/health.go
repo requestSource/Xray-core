@@ -81,6 +81,26 @@ type Outbound struct {
 	rtt                             [len(rttNames)]stats.Counter
 
 	wgLastHS, wgHSTotal stats.Counter
+
+	// tcpOnce registers the TCP counters when the first system TCP socket of this outbound is seen,
+	// so a stream outbound over UDP (kcp, XHTTP h3) does not show them as measured zero
+	tcpOnce sync.Once
+	reg     func(string) stats.Counter
+}
+
+// enableTCP registers rst_midstream and, where SIO_TCP_INFO exists, tcp_* and the RTT histogram.
+func (o *Outbound) enableTCP() {
+	o.tcpOnce.Do(func() {
+		o.rst = o.reg("rst_midstream")
+		if tcpInfoSupported {
+			o.tcpOut = o.reg("tcp_bytes_out")
+			o.tcpRetrans = o.reg("tcp_bytes_retrans")
+			o.tcpTimeouts = o.reg("tcp_timeouts")
+			for i := range o.rtt {
+				o.rtt[i] = o.reg(rttNames[i])
+			}
+		}
+	})
 }
 
 // NewOutbound registers the counters of an outbound of the given kind. It returns nil when there is
@@ -93,7 +113,7 @@ func NewOutbound(sm stats.Manager, tag string, kind Kind) *Outbound {
 		c, _ := sm.GetOrRegisterCounter(Name("outbound", tag, name))
 		return c
 	}
-	o := &Outbound{kind: kind}
+	o := &Outbound{kind: kind, reg: reg}
 	if kind == KindWG {
 		if o.wgLastHS = reg("wg_last_hs_unix"); o.wgLastHS == nil {
 			return nil
@@ -108,21 +128,9 @@ func NewOutbound(sm stats.Manager, tag string, kind Kind) *Outbound {
 		o.dialFail[i] = reg(classNames[i])
 	}
 	o.stalls = reg("stalls")
-	withRTT := false
 	if kind == KindQUIC {
 		o.quicSent = reg("quic_pkts_sent")
 		o.quicLost = reg("quic_pkts_lost")
-		withRTT = true
-	} else {
-		o.rst = reg("rst_midstream")
-		if tcpInfoSupported {
-			o.tcpOut = reg("tcp_bytes_out")
-			o.tcpRetrans = reg("tcp_bytes_retrans")
-			o.tcpTimeouts = reg("tcp_timeouts")
-			withRTT = true
-		}
-	}
-	if withRTT {
 		for i := range o.rtt {
 			o.rtt[i] = reg(rttNames[i])
 		}
@@ -144,9 +152,11 @@ func (o *Outbound) rttSample(d time.Duration) {
 
 // probe is one outbound dial: what DialSystem and the transports saw while it ran.
 type probe struct {
-	o      *Outbound
-	rawUp  atomic.Bool // a system socket of this dial connected
-	failed atomic.Bool // a dial_fail_* was counted for this dial
+	o     *Outbound
+	rawUp atomic.Bool // a system socket of this dial connected
+	// settled is set by the one outcome counted for this dial: the first failure, or the success that
+	// Dial returns. What fails later on this ctx (XHTTP packet-up uploads, pool redials) is not counted
+	settled atomic.Bool
 }
 
 type probeKey struct{}
@@ -158,7 +168,7 @@ func probeFrom(ctx context.Context) *probe {
 
 func (p *probe) fail(err error) {
 	class, ok := classify(err, p.rawUp.Load())
-	if ok && p.failed.CompareAndSwap(false, true) {
+	if ok && p.settled.CompareAndSwap(false, true) {
 		p.o.dialFail[class].Add(1)
 	}
 }

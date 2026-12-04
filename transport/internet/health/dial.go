@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"weak"
 
+	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
@@ -14,15 +15,22 @@ import (
 // Dial runs one dial of the outbound and counts its result. The returned connection is a
 // *stat.CounterConnection whose counters forward to up and down (either may be nil) and watch the
 // stream for stalls, so code that unwraps CounterConnection (XTLS Vision) keeps working.
-func (o *Outbound) Dial(ctx context.Context, dial func(context.Context) (stat.Connection, error), up, down stats.Counter) (stat.Connection, error) {
+// A UDP destination (a datagram flow carried by the proxy) gets no stall watch: no reply is normal there.
+func (o *Outbound) Dial(ctx context.Context, udp bool, dial func(context.Context) (stat.Connection, error), up, down stats.Counter) (stat.Connection, error) {
 	p := &probe{o: o}
 	conn, err := dial(context.WithValue(ctx, probeKey{}, p))
 	if err != nil {
 		p.fail(err)
 		return nil, err
 	}
-	if !p.failed.Load() {
+	if p.settled.CompareAndSwap(false, true) {
 		o.dialOK.Add(1)
+	}
+	if udp {
+		if up == nil && down == nil {
+			return conn, nil
+		}
+		return &stat.CounterConnection{Connection: conn, ReadCounter: down, WriteCounter: up}, nil
 	}
 	s := &stream{o: o}
 	w := weak.Make(s)
@@ -52,12 +60,26 @@ func SystemDialed(ctx context.Context, conn net.Conn, err error) (net.Conn, erro
 		p.fail(err)
 		return conn, err
 	}
+	tc, isTCP := conn.(*net.TCPConn)
+	if !isTCP && !isSocket(conn) {
+		// dialerProxy hands back a pipe to another outbound before anything connected; that outbound's own
+		// system dial, on this ctx, marks the socket
+		return conn, err
+	}
 	p.rawUp.Store(true)
-	tc, ok := conn.(*net.TCPConn)
-	if !ok || p.o.kind != KindStream {
+	if !isTCP || p.o.kind != KindStream {
 		return conn, err
 	}
 	return newTCPConn(p.o, tc), nil
+}
+
+// isSocket tells a system UDP socket that DialSystem returns from a pipe or any other stand-in.
+func isSocket(conn net.Conn) bool {
+	switch conn.(type) {
+	case *net.UDPConn, *xnet.PacketConnWrapper:
+		return true
+	}
+	return false
 }
 
 // stream is one connection that Dial returned. state is 0 when no uplink write waits for a

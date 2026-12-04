@@ -30,6 +30,7 @@ type tcpTotals struct {
 }
 
 func newTCPConn(o *Outbound, tc *net.TCPConn) net.Conn {
+	o.enableTCP()
 	c := &tcpConn{Conn: tc, tc: tc, o: o, opened: now()}
 	if tcpInfoSupported {
 		w := weak.Make(c)

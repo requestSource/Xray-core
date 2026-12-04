@@ -323,10 +323,12 @@ func ephemeral(free func(port uint16) bool) (uint16, bool) {
 func (s *stack) handleTCP(p packet) {
 	t := p.payload
 	if len(t) < tcpHeaderSize {
+		s.dropMalformed()
 		return
 	}
 	size := int(t[12]>>4) * 4
 	if size < tcpHeaderSize || size > len(t) {
+		s.dropMalformed()
 		return
 	}
 	f := flow{

@@ -70,10 +70,20 @@ func TestNewOutboundCounters(t *testing.T) {
 	NewOutbound(m, "s", KindStream)
 	NewOutbound(m, "q", KindQUIC)
 	NewOutbound(m, "w", KindWG)
-	for _, name := range []string{"dial_ok", "dial_fail_timeout", "dial_fail_refused", "dial_fail_reset", "dial_fail_tls", "dial_fail_other", "stalls", "rst_midstream"} {
+	for _, name := range []string{"dial_ok", "dial_fail_timeout", "dial_fail_refused", "dial_fail_reset", "dial_fail_tls", "dial_fail_other", "stalls"} {
 		if value(m, "s", name) != 0 {
 			t.Errorf("stream outbound lacks %s", name)
 		}
+	}
+	// TCP counters appear with the first system TCP socket (a stream outbound over kcp/h3 has none)
+	for _, name := range []string{"rst_midstream", "tcp_bytes_out", "rtt_lt50ms"} {
+		if got := value(m, "s", name); got != -1 {
+			t.Errorf("stream outbound has %s before any TCP socket", name)
+		}
+	}
+	NewOutbound(m, "s", KindStream).enableTCP()
+	if value(m, "s", "rst_midstream") != 0 {
+		t.Error("rst_midstream not registered with the first TCP socket")
 	}
 	for _, name := range []string{"tcp_bytes_out", "tcp_bytes_retrans", "tcp_timeouts", "rtt_lt50ms", "rtt_ge800ms"} {
 		if got := value(m, "s", name); (got == 0) != tcpInfoSupported {
@@ -162,7 +172,7 @@ func TestDialCountsAndClassifies(t *testing.T) {
 		c, err := d.DialContext(ctx, "tcp", addr)
 		return SystemDialed(ctx, c, err)
 	}
-	conn, err := o.Dial(context.Background(), dial, nil, nil)
+	conn, err := o.Dial(context.Background(), false, dial, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,25 +190,42 @@ func TestDialCountsAndClassifies(t *testing.T) {
 	conn.Close()
 	ln.Close()
 
-	if _, err := o.Dial(context.Background(), dial, nil, nil); err == nil {
+	if _, err := o.Dial(context.Background(), false, dial, nil, nil); err == nil {
 		t.Fatal("dial to a closed port succeeded")
 	}
 	// cancelled: neither ok nor failed
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	o.Dial(ctx, dial, nil, nil)
+	o.Dial(ctx, false, dial, nil, nil)
 	// TCP up, then the handshake fails
-	o.Dial(context.Background(), func(ctx context.Context) (stat.Connection, error) {
+	o.Dial(context.Background(), false, func(ctx context.Context) (stat.Connection, error) {
 		probeFrom(ctx).rawUp.Store(true)
 		return nil, errors.New("reality verification failed")
 	}, nil, nil)
 	// a transport that fails in the background and still returns a connection (XHTTP)
-	o.Dial(context.Background(), func(ctx context.Context) (stat.Connection, error) {
+	o.Dial(context.Background(), false, func(ctx context.Context) (stat.Connection, error) {
 		DialFailed(ctx, &net.OpError{Op: "dial", Err: timeoutErr{}})
 		return &net.TCPConn{}, nil
 	}, nil, nil)
 
-	want := map[string]int64{"dial_ok": 1, "dial_fail_refused": 1, "dial_fail_tls": 1, "dial_fail_timeout": 1, "dial_fail_reset": 0, "dial_fail_other": 0}
+	// a failure on the dial's ctx after Dial returned (XHTTP packet-up upload) is not a second outcome
+	var later context.Context
+	o.Dial(context.Background(), false, func(ctx context.Context) (stat.Connection, error) {
+		later = ctx
+		return &net.TCPConn{}, nil
+	}, nil, nil)
+	DialFailed(later, errors.New("upload failed"))
+	SystemDialed(later, nil, errors.New("redial failed"))
+	// a datagram flow: counted, no stall watch
+	if c, _ := o.Dial(context.Background(), true, func(ctx context.Context) (stat.Connection, error) {
+		return &net.TCPConn{}, nil
+	}, nil, nil); c == nil {
+		t.Fatal("UDP dial returned nil")
+	} else if _, wrapped := c.(*stat.CounterConnection); wrapped {
+		t.Error("UDP dial without traffic counters is wrapped")
+	}
+
+	want := map[string]int64{"dial_ok": 3, "dial_fail_refused": 1, "dial_fail_tls": 1, "dial_fail_timeout": 1, "dial_fail_reset": 0, "dial_fail_other": 0}
 	for name, w := range want {
 		if got := value(m, "d", name); got != w {
 			t.Errorf("%s = %d, want %d", name, got, w)
