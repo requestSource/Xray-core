@@ -20,6 +20,7 @@ import (
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/health"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -34,7 +35,9 @@ type Handler struct {
 	tag             string
 	sniffingRequest session.SniffingRequest
 	uplinkCounter   stats.Counter
-	downlinkCounter stats.Counter
+	// fork net health (policy.system.statsHealth): packets the stack drops
+	healthMalformed, healthUDPQueueDrops stats.Counter
+	downlinkCounter                      stats.Counter
 }
 
 type tunUDPStatsWriter struct {
@@ -116,6 +119,11 @@ func (t *Handler) Init(ctx context.Context, pm policy.Manager, dispatcher routin
 			t.downlinkCounter = c
 		}
 	}
+	if len(t.tag) > 0 && pm.ForSystem().Stats.Health {
+		statsManager := core.MustFromContext(ctx).GetFeature(stats.ManagerType()).(stats.Manager)
+		t.healthMalformed, _ = statsManager.GetOrRegisterCounter(health.Name("inbound", t.tag, "malformed"))
+		t.healthUDPQueueDrops, _ = statsManager.GetOrRegisterCounter(health.Name("inbound", t.tag, "udp_queue_drops"))
+	}
 
 	return nil
 }
@@ -169,6 +177,9 @@ func (t *Handler) Start() error {
 		Tun:         tunInterface,
 		MTU:         t.config.MTU,
 		IdleTimeout: t.policyManager.ForLevel(t.config.UserLevel).Timeouts.ConnectionIdle,
+
+		Malformed:     t.healthMalformed,
+		UDPQueueDrops: t.healthUDPQueueDrops,
 	}
 	tunStack, err := NewStack(t.ctx, tunStackOptions, t)
 	if err != nil {

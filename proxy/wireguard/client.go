@@ -28,6 +28,7 @@ import (
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/health"
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
 )
 
@@ -40,6 +41,8 @@ type Handler struct {
 	dev   *device.Device
 	ipc   string
 	mu    sync.Mutex
+	// healthStop ends the net health polling of the device (fork, policy.system.statsHealth)
+	healthStop func()
 }
 
 func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
@@ -196,7 +199,7 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 		}
 	}
 
-	return &Handler{
+	h := &Handler{
 		p: p,
 
 		canup: blockup.canup,
@@ -204,7 +207,22 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 		bind:  bind,
 		dev:   dev,
 		ipc:   cfg.String(),
-	}, nil
+	}
+	if p.ForSystem().Stats.Health {
+		if o := health.NewOutbound(v.GetFeature(stats.ManagerType()).(stats.Manager), tag, health.KindWG); o != nil {
+			h.healthStop = o.TrackWG(h.ipcGet)
+		}
+	}
+	return h, nil
+}
+
+func (h *Handler) ipcGet() (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.dev == nil {
+		return "", errors.New("closed")
+	}
+	return h.dev.IpcGet()
 }
 
 // Process implements proxy.Outbound.Process.
@@ -298,6 +316,9 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 }
 
 func (h *Handler) Close() (err error) {
+	if h.healthStop != nil {
+		h.healthStop()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.dev != nil {

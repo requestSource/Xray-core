@@ -48,6 +48,8 @@ type SystemStats struct {
 	OutboundUplink bool
 	// Whether or not to enable stat counter for downlink traffic in outbound handlers.
 	OutboundDownlink bool
+	// Fork: whether to collect net health counters (outbound>>>tag>>>health>>>*, inbound>>>tag>>>health>>>*).
+	Health bool
 }
 
 // System contains policy settings at system level.

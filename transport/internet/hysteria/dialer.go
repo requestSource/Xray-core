@@ -20,6 +20,7 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet/health"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"github.com/xtls/xray-core/transport/internet/stat"
@@ -215,6 +216,11 @@ func (c *client) dial(ctx context.Context) error {
 	default:
 		panic(quicParams.Congestion)
 	}
+
+	health.TrackQUIC(ctx, conn.Context(), func() (uint64, uint64, time.Duration) {
+		s := conn.ConnectionStats()
+		return s.PacketsSent, s.PacketsLost, s.SmoothedRTT
+	})
 
 	c.pktConn = pktConn
 	c.tr = tr

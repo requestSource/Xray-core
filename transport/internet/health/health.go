@@ -1,0 +1,271 @@
+// Package health keeps the fork's net health counters (policy.system.statsHealth).
+//
+// Counters are registered in the stats manager as
+// outbound>>>TAG>>>health>>>NAME and inbound>>>TAG>>>health>>>NAME. They are
+// cumulative since the process started, except wg_last_hs_unix, which is a gauge.
+// A counter that is not registered is not measurable on that path or OS.
+//
+// Nothing here runs unless an Outbound was created: with the flag off there are
+// no wrappers, no poller goroutine and no counters.
+package health
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"time"
+	"weak"
+
+	"github.com/xtls/xray-core/features/stats"
+)
+
+// Kind is what an outbound carries, which decides the counters it has.
+type Kind int
+
+const (
+	// KindStream is a stream outbound over TCP (raw, TLS, REALITY, XHTTP over h1/h2, ...).
+	KindStream Kind = iota
+	// KindQUIC is a stream outbound over QUIC (Hysteria2).
+	KindQUIC
+	// KindWG is the xray wireguard outbound.
+	KindWG
+)
+
+// Dial failure classes, in the order of the dial_fail_* counters.
+const (
+	classTimeout = iota
+	classRefused
+	classReset
+	classTLS
+	classOther
+	numClasses
+)
+
+var classNames = [numClasses]string{"dial_fail_timeout", "dial_fail_refused", "dial_fail_reset", "dial_fail_tls", "dial_fail_other"}
+
+// RTT histogram buckets: each counts the samples in its own range.
+var (
+	rttBounds = [...]time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond}
+	rttNames  = [len(rttBounds) + 1]string{"rtt_lt50ms", "rtt_lt100ms", "rtt_lt200ms", "rtt_lt400ms", "rtt_lt800ms", "rtt_ge800ms"}
+)
+
+var (
+	// pollInterval is how often live sockets, QUIC conns, streams and WG devices are read.
+	pollInterval = 5 * time.Second
+	// stallThreshold is how long a stream may wait for a downlink byte after an uplink write.
+	stallThreshold = 5 * time.Second
+
+	epoch = time.Now()
+	// now returns monotonic nanoseconds since epoch, always > 0.
+	now = func() int64 { return int64(time.Since(epoch)) + 1 }
+
+	// active is set once any Outbound exists in this process; until then DialSystem does one atomic load.
+	active atomic.Bool
+)
+
+// Name returns the stats name of a health counter.
+func Name(direction, tag, name string) string {
+	return direction + ">>>" + tag + ">>>health>>>" + name
+}
+
+// Outbound holds the health counters of one outbound handler. A nil counter is not measured.
+type Outbound struct {
+	kind     Kind
+	dialOK   stats.Counter
+	dialFail [numClasses]stats.Counter
+	rst      stats.Counter
+	stalls   stats.Counter
+
+	tcpOut, tcpRetrans, tcpTimeouts stats.Counter
+	quicSent, quicLost              stats.Counter
+	rtt                             [len(rttNames)]stats.Counter
+
+	wgLastHS, wgHSTotal stats.Counter
+}
+
+// NewOutbound registers the counters of an outbound of the given kind. It returns nil when there is
+// no stats manager (stats app absent) or no tag.
+func NewOutbound(sm stats.Manager, tag string, kind Kind) *Outbound {
+	if sm == nil || len(tag) == 0 {
+		return nil
+	}
+	reg := func(name string) stats.Counter {
+		c, _ := sm.GetOrRegisterCounter(Name("outbound", tag, name))
+		return c
+	}
+	o := &Outbound{kind: kind}
+	if kind == KindWG {
+		if o.wgLastHS = reg("wg_last_hs_unix"); o.wgLastHS == nil {
+			return nil
+		}
+		o.wgHSTotal = reg("wg_hs_total")
+		return o
+	}
+	if o.dialOK = reg("dial_ok"); o.dialOK == nil {
+		return nil
+	}
+	for i := range o.dialFail {
+		o.dialFail[i] = reg(classNames[i])
+	}
+	o.stalls = reg("stalls")
+	withRTT := false
+	if kind == KindQUIC {
+		o.quicSent = reg("quic_pkts_sent")
+		o.quicLost = reg("quic_pkts_lost")
+		withRTT = true
+	} else {
+		o.rst = reg("rst_midstream")
+		if tcpInfoSupported {
+			o.tcpOut = reg("tcp_bytes_out")
+			o.tcpRetrans = reg("tcp_bytes_retrans")
+			o.tcpTimeouts = reg("tcp_timeouts")
+			withRTT = true
+		}
+	}
+	if withRTT {
+		for i := range o.rtt {
+			o.rtt[i] = reg(rttNames[i])
+		}
+	}
+	active.Store(true)
+	return o
+}
+
+func (o *Outbound) rttSample(d time.Duration) {
+	if d <= 0 || o.rtt[0] == nil {
+		return
+	}
+	i := 0
+	for i < len(rttBounds) && d >= rttBounds[i] {
+		i++
+	}
+	o.rtt[i].Add(1)
+}
+
+// probe is one outbound dial: what DialSystem and the transports saw while it ran.
+type probe struct {
+	o      *Outbound
+	rawUp  atomic.Bool // a system socket of this dial connected
+	failed atomic.Bool // a dial_fail_* was counted for this dial
+}
+
+type probeKey struct{}
+
+func probeFrom(ctx context.Context) *probe {
+	p, _ := ctx.Value(probeKey{}).(*probe)
+	return p
+}
+
+func (p *probe) fail(err error) {
+	class, ok := classify(err, p.rawUp.Load())
+	if ok && p.failed.CompareAndSwap(false, true) {
+		p.o.dialFail[class].Add(1)
+	}
+}
+
+// Active reports whether any Outbound exists in this process.
+func Active() bool {
+	return active.Load()
+}
+
+// DialFailed counts a failed dial of the outbound in ctx that the transport does not return as an
+// error to the outbound handler (XHTTP opens its HTTP connections in the background).
+func DialFailed(ctx context.Context, err error) {
+	if !active.Load() || err == nil {
+		return
+	}
+	if p := probeFrom(ctx); p != nil {
+		p.fail(err)
+	}
+}
+
+// registry is what the poller reads. Sockets and streams are held weakly, so one that its owner
+// drops without closing is collected as it would be without this package.
+var registry struct {
+	sync.Mutex
+	running bool
+	socks   map[weak.Pointer[tcpConn]]struct{}
+	streams map[weak.Pointer[stream]]struct{}
+	quics   map[*quicConn]struct{}
+	wgs     map[*wgDevice]struct{}
+}
+
+func register(add func()) {
+	registry.Lock()
+	add()
+	if !registry.running {
+		registry.running = true
+		go pollLoop(pollInterval)
+	}
+	registry.Unlock()
+}
+
+func unregister(del func()) {
+	registry.Lock()
+	del()
+	registry.Unlock()
+}
+
+func pollLoop(interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	var socks []*tcpConn
+	var streams []*stream
+	var quics []*quicConn
+	var wgs []*wgDevice
+	for range t.C {
+		socks, streams, quics, wgs = socks[:0], streams[:0], quics[:0], wgs[:0]
+		registry.Lock()
+		for w := range registry.socks {
+			if c := w.Value(); c != nil {
+				socks = append(socks, c)
+			} else {
+				delete(registry.socks, w)
+			}
+		}
+		for w := range registry.streams {
+			if s := w.Value(); s != nil {
+				streams = append(streams, s)
+			} else {
+				delete(registry.streams, w)
+			}
+		}
+		for q := range registry.quics {
+			quics = append(quics, q)
+		}
+		for d := range registry.wgs {
+			wgs = append(wgs, d)
+		}
+		if len(socks)+len(streams)+len(quics)+len(wgs) == 0 {
+			registry.running = false
+			registry.Unlock()
+			return
+		}
+		registry.Unlock()
+
+		ts := now()
+		for _, c := range socks {
+			c.poll(ts)
+		}
+		for _, s := range streams {
+			s.poll(ts)
+		}
+		for _, q := range quics {
+			q.poll()
+		}
+		for _, d := range wgs {
+			d.poll()
+		}
+		clear(socks)
+		clear(streams)
+		clear(quics)
+		clear(wgs)
+	}
+}
+
+func init() {
+	registry.socks = make(map[weak.Pointer[tcpConn]]struct{})
+	registry.streams = make(map[weak.Pointer[stream]]struct{})
+	registry.quics = make(map[*quicConn]struct{})
+	registry.wgs = make(map[*wgDevice]struct{})
+}

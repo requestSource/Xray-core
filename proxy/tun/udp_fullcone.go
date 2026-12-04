@@ -9,6 +9,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/features/stats"
 )
 
 // sub-handler specifically for udp connections under main handler
@@ -19,6 +20,8 @@ type udpConnectionHandler struct {
 
 	handleConnection func(conn net.Conn, dest net.Destination)
 	writePacket      func(data []byte, src net.Destination, dst net.Destination) error
+	// queueDrops counts packets dropped on a full queue, nil if not counted (fork net health)
+	queueDrops stats.Counter
 }
 
 func newUdpConnectionHandler(handleConnection func(conn net.Conn, dest net.Destination), writePacket func(data []byte, src net.Destination, dst net.Destination) error) *udpConnectionHandler {
@@ -41,6 +44,7 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
 	if found {
 		if !conn.queue.push(data) {
 			errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " original ", conn.dst.NetAddr(), " > queue full")
+			u.countDrop()
 			data.Release()
 		}
 		u.RUnlock()
@@ -62,7 +66,14 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
 	// queue the packet for the reader of the connection, or discard it
 	if !conn.queue.push(data) {
 		errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " original ", conn.dst.NetAddr(), " > queue full 2")
+		u.countDrop()
 		data.Release()
+	}
+}
+
+func (u *udpConnectionHandler) countDrop() {
+	if u.queueDrops != nil {
+		u.queueDrops.Add(1)
 	}
 }
 

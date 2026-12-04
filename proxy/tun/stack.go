@@ -16,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/features/stats"
 )
 
 // Stack interface implement ip protocol stack, bridging raw network packets and data streams
@@ -43,6 +44,10 @@ type StackOptions struct {
 	// has come a long way, so its checksums are looked at, nothing but that way limits the windows, and the
 	// segments of TCP carry the times of both sides if the other side has them
 	Remote bool
+	// Malformed and UDPQueueDrops, if set, count the packets that are dropped as malformed and the UDP
+	// packets dropped because the queue of their full-cone connection is full (fork net health)
+	Malformed     stats.Counter
+	UDPQueueDrops stats.Counter
 }
 
 // flow is what the packets of one connection have in common, src is the side of the system
@@ -89,6 +94,8 @@ type stack struct {
 	// goes to the others
 	fragments      reassembly
 	identification [64]atomic.Uint32
+	// malformed counts packets dropped as malformed, nil if not counted
+	malformed stats.Counter
 }
 
 // NewStack builds new ip stack. Without a handler it takes no connections, only opens them
@@ -103,6 +110,7 @@ func NewStack(ctx context.Context, options StackOptions, handler ConnectionHandl
 		stamps:    options.Remote,
 		conns:     make(map[flow]*tcpConn),
 		sockets:   make(map[netip.AddrPort]*udpSocket),
+		malformed: options.Malformed,
 	}
 	if t, ok := options.Tun.(segmenter); ok && t.Segments() {
 		s.segmenter = t
@@ -117,6 +125,7 @@ func NewStack(ctx context.Context, options StackOptions, handler ConnectionHandl
 	if handler != nil {
 		s.handle = handler.HandleConnection
 		s.udp = newUdpConnectionHandler(s.handle, s.writeUDP)
+		s.udp.queueDrops = options.UDPQueueDrops
 	}
 	return s, nil
 }
@@ -213,13 +222,18 @@ func (s *stack) Input(b []byte) {
 // input takes a packet that is b and rest bytes after it, in the bufs that follow the one that b is in
 func (s *stack) input(b []byte, rest int) {
 	p, ok := parsePacket(b, rest)
-	if !ok || p.src.Is4In6() || p.dst.Is4In6() || p.src.IsLoopback() || p.dst.IsLoopback() || p.dst.IsUnspecified() || p.src.IsMulticast() {
+	if !ok {
+		s.dropMalformed()
+		return
+	}
+	if p.src.Is4In6() || p.dst.Is4In6() || p.src.IsLoopback() || p.dst.IsLoopback() || p.dst.IsUnspecified() || p.src.IsMulticast() {
 		// nothing comes from many at once, and an address that stands for this machine itself is not one
 		// that the other side of a tun can ask for. Nor is an IPv6 address that stands for an IPv4 one, which
 		// would be dialed as that: ::ffff:0.0.0.0 is this machine as well
 		return
 	}
 	if s.verify && b[0]>>4 == 4 && checksum(sum(b[:int(b[0]&0xf)*4], 0)) != 0 {
+		s.dropMalformed()
 		return
 	}
 	// what was put together may be of two packets with one number, its checksum tells
@@ -231,7 +245,11 @@ func (s *stack) input(b []byte, rest int) {
 	if p.fragment {
 		p, ok = s.fragments.add(p)
 	}
-	if !ok || verify && !p.verified() {
+	if !ok {
+		return
+	}
+	if verify && !p.verified() {
+		s.dropMalformed()
 		return
 	}
 	switch p.proto {
@@ -241,6 +259,12 @@ func (s *stack) input(b []byte, rest int) {
 		s.handleUDP(p)
 	case protoICMPv4, protoICMPv6:
 		s.handleICMP(p)
+	}
+}
+
+func (s *stack) dropMalformed() {
+	if s.malformed != nil {
+		s.malformed.Add(1)
 	}
 }
 
@@ -390,10 +414,12 @@ func (s *stack) remove(c *tcpConn) {
 func (s *stack) handleUDP(p packet) {
 	u := p.payload
 	if len(u) < udpHeaderSize {
+		s.dropMalformed()
 		return
 	}
 	size := int(binary.BigEndian.Uint16(u[4:]))
 	if size < udpHeaderSize || size > len(u) {
+		s.dropMalformed()
 		return
 	}
 	var socket *udpSocket

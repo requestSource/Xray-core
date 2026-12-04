@@ -24,6 +24,7 @@ import (
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/health"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"google.golang.org/protobuf/proto"
 )
@@ -65,6 +66,23 @@ type Handler struct {
 	udp443          string
 	uplinkCounter   stats.Counter
 	downlinkCounter stats.Counter
+	health          *health.Outbound
+}
+
+// healthKind tells which outbounds carry net health counters: the proxies that dial a server.
+// Direct, blackhole, dns, loopback have none; wireguard registers its own (proxy/wireguard).
+func healthKind(proxyConfig proto.Message, streamSettings *internet.MemoryStreamConfig) (health.Kind, bool) {
+	switch proxyConfig.ProtoReflect().Descriptor().FullName() {
+	case "xray.proxy.vless.outbound.Config", "xray.proxy.vmess.outbound.Config", "xray.proxy.trojan.ClientConfig",
+		"xray.proxy.shadowsocks.ClientConfig", "xray.proxy.shadowsocks_2022.ClientConfig", "xray.proxy.hysteria.ClientConfig",
+		"xray.proxy.socks.ClientConfig", "xray.proxy.http.ClientConfig":
+	default:
+		return 0, false
+	}
+	if streamSettings != nil && streamSettings.ProtocolName == "hysteria" {
+		return health.KindQUIC, true
+	}
+	return health.KindStream, true
 }
 
 // NewHandler creates a new Handler based on the given configuration.
@@ -100,6 +118,12 @@ func NewHandler(ctx context.Context, config *core.OutboundHandlerConfig) (outbou
 		return nil, err
 	}
 	h.proxyConfig = proxyConfig
+
+	if v.GetFeature(policy.ManagerType()).(policy.Manager).ForSystem().Stats.Health {
+		if kind, ok := healthKind(proxyConfig, h.streamSettings); ok {
+			h.health = health.NewOutbound(v.GetFeature(stats.ManagerType()).(stats.Manager), h.tag, kind)
+		}
+	}
 
 	ctx = session.ContextWithFullHandler(ctx, h)
 
@@ -270,6 +294,12 @@ func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connecti
 		outbounds := session.OutboundsFromContext(ctx)
 		ob := outbounds[len(outbounds)-1]
 		h.SetOutboundGateway(ctx, ob)
+	}
+
+	if h.health != nil {
+		return h.health.Dial(ctx, func(ctx context.Context) (stat.Connection, error) {
+			return internet.Dial(ctx, dest, h.streamSettings)
+		}, h.uplinkCounter, h.downlinkCounter)
 	}
 
 	conn, err := internet.Dial(ctx, dest, h.streamSettings)

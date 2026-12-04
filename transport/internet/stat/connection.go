@@ -14,6 +14,15 @@ type CounterConnection struct {
 	Connection
 	ReadCounter  stats.Counter
 	WriteCounter stats.Counter
+	// OnClose, if set, runs on every Close before the connection closes (fork: net health).
+	OnClose func()
+}
+
+func (c *CounterConnection) Close() error {
+	if c.OnClose != nil {
+		c.OnClose()
+	}
+	return c.Connection.Close()
 }
 
 func (c *CounterConnection) Read(b []byte) (int, error) {

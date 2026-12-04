@@ -38,3 +38,16 @@ func TestBufferSize(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemPolicyStatsHealth(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		p, err := (&SystemPolicy{StatsOutboundUplink: true, StatsHealth: on}).Build()
+		common.Must(err)
+		if p.Stats.Health != on || !p.Stats.OutboundUplink {
+			t.Errorf("statsHealth %v built as %v", on, p.Stats.Health)
+		}
+		if got := p.ToCorePolicy().Stats.Health; got != on {
+			t.Errorf("core policy Health = %v, want %v", got, on)
+		}
+	}
+}
