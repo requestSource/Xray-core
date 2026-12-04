@@ -143,6 +143,21 @@ func TestHealthDialOKAndRefused(t *testing.T) {
 	}
 }
 
+func TestHealthNoStallWatchOnUDPTarget(t *testing.T) {
+	dest, stop := loopbackServer(t)
+	defer stop()
+	h, _, ctx := healthHandler(t, &policy.SystemPolicy_Stats{Health: true}, "proxy", socksProxy())
+	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: net.UDPDestination(net.LocalHostIP, 53)}})
+	conn, err := h.Dial(ctx, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if cc, ok := conn.(*stat.CounterConnection); ok && cc.OnClose != nil {
+		t.Error("UDP target got a stall watch")
+	}
+}
+
 func TestHealthNotOnDirect(t *testing.T) {
 	_, sm, _ := healthHandler(t, &policy.SystemPolicy_Stats{Health: true}, "direct",
 		serial.ToTypedMessage(&freedom.Config{FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}}}))

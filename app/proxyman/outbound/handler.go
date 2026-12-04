@@ -297,7 +297,12 @@ func (h *Handler) Dial(ctx context.Context, dest net.Destination) (stat.Connecti
 	}
 
 	if h.health != nil {
-		return h.health.Dial(ctx, dest.Network == net.Network_UDP, func(ctx context.Context) (stat.Connection, error) {
+		// a datagram flow: the server is dialed over TCP, the target the proxy carries is UDP
+		udp := dest.Network == net.Network_UDP
+		if outbounds := session.OutboundsFromContext(ctx); len(outbounds) > 0 {
+			udp = udp || outbounds[len(outbounds)-1].Target.Network == net.Network_UDP
+		}
+		return h.health.Dial(ctx, udp, func(ctx context.Context) (stat.Connection, error) {
 			return internet.Dial(ctx, dest, h.streamSettings)
 		}, h.uplinkCounter, h.downlinkCounter)
 	}
