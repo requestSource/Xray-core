@@ -446,3 +446,28 @@ func TestQUICPollAndCloseNoDoubleCount(t *testing.T) {
 		t.Errorf("rtt_lt200ms = %d, want 3", got)
 	}
 }
+
+// netloss step 10 B: between full polls the rx tick reads only the QUIC underlay receive, so a
+// gap of a few seconds is bracketed by fresh rx reads while sent, lost and RTT keep the poll cadence.
+func TestQUICRxTickReadsOnlyRx(t *testing.T) {
+	m := newManager(t)
+	o := NewOutbound(m, "qrx", KindQUIC)
+	var rx atomic.Uint64
+	ctx := context.WithValue(context.Background(), probeKey{}, &probe{o: o})
+	connCtx, closeConn := context.WithCancel(context.Background())
+	defer closeConn()
+	TrackQUIC(ctx, connCtx, func() QUICSample {
+		return QUICSample{Sent: 40, Lost: 2, RxBytes: rx.Load(), RxPkts: rx.Load() / 100, SRTT: 30 * time.Millisecond}
+	})
+	var s snapshot
+	rx.Store(1200)
+	s.rxTick()
+	rx.Store(5000)
+	s.rxTick()
+	if value(m, "qrx", "underlay_rx_bytes") != 5000 || value(m, "qrx", "underlay_rx_pkts") != 50 {
+		t.Errorf("underlay rx bytes/pkts = %d/%d, want 5000/50", value(m, "qrx", "underlay_rx_bytes"), value(m, "qrx", "underlay_rx_pkts"))
+	}
+	if value(m, "qrx", "quic_pkts_sent") != 0 || value(m, "qrx", "quic_pkts_lost") != 0 || value(m, "qrx", "rtt_lt50ms") != 0 {
+		t.Errorf("rx tick moved sent/lost/rtt: %d/%d/%d", value(m, "qrx", "quic_pkts_sent"), value(m, "qrx", "quic_pkts_lost"), value(m, "qrx", "rtt_lt50ms"))
+	}
+}

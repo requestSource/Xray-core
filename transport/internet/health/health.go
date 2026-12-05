@@ -231,14 +231,36 @@ func unregister(del func()) {
 	registry.Unlock()
 }
 
+// rxPolls is how many times per poll a QUIC conn's underlay receive is read: a NET freeze line
+// brackets a gap of a few seconds with these reads (netloss step 10 B).
+const rxPolls = 5
+
 func pollLoop(interval time.Duration) {
-	t := time.NewTicker(interval)
+	t := time.NewTicker(interval / rxPolls)
 	defer t.Stop()
 	var s snapshot
-	for range t.C {
+	for n := 1; ; n++ {
+		<-t.C
+		if n%rxPolls != 0 {
+			s.rxTick()
+			continue
+		}
 		if !s.tick() {
 			return
 		}
+	}
+}
+
+// rxTick reads the underlay receive of every live QUIC conn, between full ticks.
+func (s *snapshot) rxTick() {
+	s.quics = s.quics[:0]
+	registry.Lock()
+	for q := range registry.quics {
+		s.quics = append(s.quics, q)
+	}
+	registry.Unlock()
+	for _, q := range s.quics {
+		q.pollRx()
 	}
 }
 

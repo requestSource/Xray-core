@@ -322,6 +322,19 @@ func (r *tunFlowRig) report(t *testing.T) {
 	t.Logf("echo source ports %d, tun got %d", r.echo.portCount(), r.got.Load())
 }
 
+// checkDownlink fails unless the replies came back through the tun: the flow is two-way.
+func (r *tunFlowRig) checkDownlink(t *testing.T) {
+	var up int64
+	r.stub.mu.Lock()
+	for _, a := range r.stub.assocs {
+		up += a.up.Load()
+	}
+	r.stub.mu.Unlock()
+	if got := r.got.Load(); up == 0 || got*10 < up*9 {
+		t.Fatalf("downlink: tun got %d of %d uplink packets answered, want at least 90%%", got, up)
+	}
+}
+
 func tunFlowSeconds(t *testing.T) time.Duration {
 	s := os.Getenv("XRAY_UDP_FLOW_SECONDS")
 	if s == "" {
@@ -340,6 +353,7 @@ func TestTunUDPFlowTwoWay(t *testing.T) {
 	r.echo.reply.Store(true)
 	r.send(d)
 	r.report(t)
+	r.checkDownlink(t)
 	if n := r.stub.count(); n != 1 || r.echo.portCount() != 1 {
 		t.Fatalf("two-way flow through the tun: %d associations, %d source ports; want 1 and 1", n, r.echo.portCount())
 	}
@@ -352,6 +366,7 @@ func TestTunUDPFlowSparseUplink(t *testing.T) {
 	r.echo.reply.Store(true)
 	r.sendEvery(d, 2*time.Second)
 	r.report(t)
+	r.checkDownlink(t)
 	if n := r.stub.count(); n != 1 || r.echo.portCount() != 1 {
 		t.Fatalf("sparse two-way flow through the tun: %d associations, %d source ports; want 1 and 1", n, r.echo.portCount())
 	}

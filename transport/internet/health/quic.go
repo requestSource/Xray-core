@@ -53,6 +53,17 @@ func (q *quicConn) poll() {
 	q.mu.Unlock()
 }
 
+// pollRx adds only the underlay receive since the last read.
+func (q *quicConn) pollRx() {
+	q.mu.Lock()
+	if !q.closed {
+		s := q.read()
+		addDelta(q.o.rxBytes, s.RxBytes, &q.rxBytes)
+		addDelta(q.o.rxPkts, s.RxPkts, &q.rxPkts)
+	}
+	q.mu.Unlock()
+}
+
 // sample adds the packet deltas since the last read and one RTT sample. q.mu held.
 func (q *quicConn) sample() {
 	s := q.read()
