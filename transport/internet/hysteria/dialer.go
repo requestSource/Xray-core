@@ -201,25 +201,29 @@ func (c *client) dial(ctx context.Context) error {
 	down, _ := strconv.ParseUint(resp.Header.Get(CommonHeaderCCRX), 10, 64)
 	errors.LogDebug(context.Background(), "ECHAccepted ", conn.ConnectionState().TLS.ECHAccepted)
 
+	// quic-go counts losses only in its own cubic sender, which bbr and brutal replace
+	var lost *congestion.Lost
+	if health.Active() {
+		lost = new(congestion.Lost)
+	}
 	switch quicParams.Congestion {
 	case "reno":
 	case "bbr":
-		congestion.UseBBR(conn, bbr.Profile(quicParams.BbrProfile))
+		congestion.UseBBRCounted(conn, bbr.Profile(quicParams.BbrProfile), lost)
 	case "", "brutal":
 		if quicParams.BrutalUp == 0 || down == 0 {
-			congestion.UseBBR(conn, bbr.Profile(quicParams.BbrProfile))
+			congestion.UseBBRCounted(conn, bbr.Profile(quicParams.BbrProfile), lost)
 		} else {
-			congestion.UseBrutal(conn, min(quicParams.BrutalUp, down), quicParams.BrutalDisableLossCompensation)
+			congestion.UseBrutalCounted(conn, min(quicParams.BrutalUp, down), quicParams.BrutalDisableLossCompensation, lost)
 		}
 	case "force-brutal":
-		congestion.UseBrutal(conn, quicParams.BrutalUp, quicParams.BrutalDisableLossCompensation)
+		congestion.UseBrutalCounted(conn, quicParams.BrutalUp, quicParams.BrutalDisableLossCompensation, lost)
 	default:
 		panic(quicParams.Congestion)
 	}
 
 	health.TrackQUIC(ctx, conn.Context(), func() (uint64, uint64, time.Duration) {
-		s := conn.ConnectionStats()
-		return s.PacketsSent, s.PacketsLost, s.SmoothedRTT
+		return lost.Stats(conn)
 	})
 
 	c.pktConn = pktConn
