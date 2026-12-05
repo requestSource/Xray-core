@@ -28,9 +28,10 @@ import (
 // Long: XRAY_UDP_FLOW_SECONDS=150 go test -run TestUDPFlowLoopback -timeout 20m
 
 type assoc struct {
-	start, end time.Time
-	up, down   atomic.Int64
-	relayPort  int
+	start     time.Time
+	end       atomic.Int64 // unix ns, 0 while open
+	up, down  atomic.Int64
+	relayPort int
 }
 
 type socksStub struct {
@@ -87,11 +88,7 @@ func (s *socksStub) handle(c gonet.Conn) {
 	s.mu.Lock()
 	s.assocs = append(s.assocs, a)
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		a.end = time.Now()
-		s.mu.Unlock()
-	}()
+	defer func() { a.end.Store(time.Now().UnixNano()) }()
 	rep := []byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}
 	binary.BigEndian.PutUint16(rep[8:], uint16(in.LocalAddr().(*gonet.UDPAddr).Port))
 	if _, err := c.Write(rep); err != nil {
@@ -176,13 +173,36 @@ func (e *echo) portCount() int {
 	return len(e.ports)
 }
 
-func freePort(t *testing.T) int {
-	l, err := gonet.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+// freePorts returns n ports free on loopback for TCP and UDP both (a socks
+// inbound with UDP binds both). It holds every socket until all are chosen,
+// so the ports differ.
+func freePorts(t *testing.T, n int) []int {
+	var ps []int
+	for tries := 0; len(ps) < n; tries++ {
+		if tries == 100 {
+			t.Fatal("no free loopback port for TCP and UDP")
+		}
+		l, err := gonet.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		port := l.Addr().(*gonet.TCPAddr).Port
+		u, err := gonet.ListenUDP("udp", &gonet.UDPAddr{IP: gonet.IPv4(127, 0, 0, 1), Port: port})
+		if err != nil {
+			continue
+		}
+		defer u.Close()
+		ps = append(ps, port)
 	}
-	defer l.Close()
-	return l.Addr().(*gonet.TCPAddr).Port
+	return ps
+}
+
+func (a *assoc) ended() time.Time {
+	if ns := a.end.Load(); ns != 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
 }
 
 func startXray(t *testing.T, cfg string) *core.Instance {
@@ -223,7 +243,8 @@ func newFlowRig(t *testing.T) *flowRig {
 	go e.serve()
 	t.Cleanup(func() { ln.Close(); ec.Close() })
 
-	pa, pb := freePort(t), freePort(t)
+	ps := freePorts(t, 2)
+	pa, pb := ps[0], ps[1]
 	stubPort := ln.Addr().(*gonet.TCPAddr).Port
 	echoPort := ec.LocalAddr().(*gonet.UDPAddr).Port
 	// A: as the generated user-mode config's tun-socks-in (with the sniffing
@@ -282,8 +303,8 @@ func (r *flowRig) send(d time.Duration) {
 func (r *flowRig) report(t *testing.T) {
 	for i, a := range r.stub.list() {
 		end := "open"
-		if !a.end.IsZero() {
-			end = a.end.Sub(a.start).Round(time.Second).String()
+		if e := a.ended(); !e.IsZero() {
+			end = e.Sub(a.start).Round(time.Second).String()
 		}
 		t.Logf("assoc %d: relay port %d, up %d, down %d, lived %s", i, a.relayPort, a.up.Load(), a.down.Load(), end)
 	}
@@ -334,10 +355,13 @@ func TestUDPFlowLoopbackIdleTornDown(t *testing.T) {
 	for time.Since(last) < 125*time.Second {
 		time.Sleep(time.Second)
 		as := r.stub.list()
-		if len(as) == 1 && !as[0].end.IsZero() {
+		if len(as) != 1 {
+			continue
+		}
+		if e := as[0].ended(); !e.IsZero() {
 			r.report(t)
-			t.Logf("torn down %s after the last packet", as[0].end.Sub(last).Round(time.Second))
-			if as[0].end.Sub(last) < 55*time.Second {
+			t.Logf("torn down %s after the last packet", e.Sub(last).Round(time.Second))
+			if e.Sub(last) < 55*time.Second {
 				t.Fatal("torn down before an idle period")
 			}
 			return
@@ -345,4 +369,21 @@ func TestUDPFlowLoopbackIdleTornDown(t *testing.T) {
 	}
 	r.report(t)
 	t.Fatal("idle flow not torn down within 125 s")
+}
+
+// Downlink pauses longer than the idle period while the uplink goes on (a
+// call where the far side is silent for a while): the flow stays.
+func TestUDPFlowLoopbackDownlinkPause(t *testing.T) {
+	flowSeconds(t)
+	r := newFlowRig(t)
+	r.echo.reply.Store(true)
+	r.send(20 * time.Second)
+	r.echo.reply.Store(false)
+	r.send(80 * time.Second)
+	r.echo.reply.Store(true)
+	r.send(20 * time.Second)
+	r.report(t)
+	if n := len(r.stub.list()); n != 1 || r.echo.portCount() != 1 {
+		t.Fatalf("flow with an 80 s downlink pause: %d associations, %d source ports; want 1 and 1", n, r.echo.portCount())
+	}
 }
