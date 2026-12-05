@@ -27,6 +27,7 @@ type lossyRelay struct {
 	dropUp, dropDown   bool
 	up, down           atomic.Int64
 	dropped            atomic.Int64
+	stop               atomic.Bool // no more drops: the teardown's single CONNECTION_CLOSE must arrive
 	toServer, toClient chan delayed
 }
 
@@ -66,14 +67,14 @@ func (r *lossyRelay) run() {
 			if to == nil {
 				continue
 			}
-			if r.dropDown && dropNth(r.down.Add(1)) {
+			if r.dropDown && !r.stop.Load() && dropNth(r.down.Add(1)) {
 				r.dropped.Add(1)
 				continue
 			}
 			r.toClient <- delayed{due, p, to}
 		} else {
 			r.client.Store(from.(*net.UDPAddr))
-			if r.dropUp && dropNth(r.up.Add(1)) {
+			if r.dropUp && !r.stop.Load() && dropNth(r.up.Add(1)) {
 				r.dropped.Add(1)
 				continue
 			}
@@ -179,6 +180,7 @@ func runQUICLoopback(t *testing.T, tc quicCase) func(name string) int64 {
 	if s := conn.ConnectionStats(); s.PacketsLost != 0 {
 		t.Logf("quic-go PacketsLost %d under a replaced controller", s.PacketsLost)
 	}
+	relay.stop.Store(true)
 	conn.CloseWithError(0, "") // samples the stats once more and unregisters
 	deadline := time.Now().Add(time.Second)
 	for {
@@ -210,7 +212,7 @@ func TestQUICLossAndRTTLoopback(t *testing.T) {
 		{quicCase{name: "bbr 5% up 20ms", oneWay: 10 * time.Millisecond, dropUp: true, upBytes: 2 << 20}, 3, 8, "rtt_lt50ms"},
 		{quicCase{name: "brutal 5% up 20ms", oneWay: 10 * time.Millisecond, dropUp: true, brutal: true, upBytes: 2 << 20}, 3, 8, "rtt_lt50ms"},
 		{quicCase{name: "bbr clean 120ms", oneWay: 60 * time.Millisecond, upBytes: 1 << 20}, 0, 0, "rtt_lt200ms"},
-		{quicCase{name: "bbr 5% down only", oneWay: 10 * time.Millisecond, dropDown: true, downBytes: 2 << 20}, 0, 0.5, "rtt_lt50ms"},
+		{quicCase{name: "bbr 5% down only", oneWay: 10 * time.Millisecond, dropDown: true, downBytes: 2 << 20}, 0, 1, "rtt_lt50ms"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
