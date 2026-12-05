@@ -129,3 +129,35 @@ func TestUDPCountersRegistered(t *testing.T) {
 		t.Error("wireguard outbound has udp_gaps")
 	}
 }
+
+// A gap whose uplink stops too (the call was hung up) ends at the last uplink packet: the idle tail
+// until the flow's close adds nothing.
+func TestUDPGapEndsWhenUplinkStops(t *testing.T) {
+	clock := fakeClock(t)
+	m := newManager(t)
+	o := NewOutbound(m, "s", KindStream)
+	ms := int64(time.Millisecond)
+	f := &udpFlow{o: o}
+	for range 50 {
+		clock.Add(20 * ms)
+		f.onUp(now())
+		f.onDown(now())
+	}
+	start := clock.Load() + 20*ms
+	for range 250 { // 5 s of uplink into silence
+		clock.Add(20 * ms)
+		f.onUp(now())
+	}
+	lastUp := clock.Load()
+	clock.Add(2000 * ms)
+	f.poll(now()) // uplink paused 2 s: still open
+	clock.Add(30000 * ms)
+	f.poll(now()) // paused 32 s: ends at the last uplink
+	f.poll(now())
+	f.closed.Store(true)
+	f.endGap(now())
+	f.onUp(now()) // after close: nothing
+	if g, gm := value(m, "s", "udp_gaps"), value(m, "s", "udp_gap_ms"); g != 1 || gm != (lastUp-start)/ms {
+		t.Fatalf("udp_gaps=%d udp_gap_ms=%d, want 1 and %d", g, gm, (lastUp-start)/ms)
+	}
+}

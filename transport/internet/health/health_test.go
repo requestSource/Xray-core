@@ -43,7 +43,7 @@ func waitIdle(t *testing.T) {
 	for {
 		runtime.GC()
 		registry.Lock()
-		left, running := len(registry.socks)+len(registry.streams)+len(registry.quics)+len(registry.wgs), registry.running
+		left, running := len(registry.socks)+len(registry.streams)+len(registry.udps)+len(registry.quics)+len(registry.wgs), registry.running
 		registry.Unlock()
 		if left == 0 && !running {
 			return

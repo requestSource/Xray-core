@@ -40,6 +40,7 @@ func (o *Outbound) Dial(ctx context.Context, udp bool, dial func(context.Context
 			WriteCounter: &udpCounter{base: up, f: f},
 			OnClose: func() {
 				once.Do(func() {
+					f.closed.Store(true)
 					f.endGap(now())
 					unregister(func() { delete(registry.udps, w) })
 				})

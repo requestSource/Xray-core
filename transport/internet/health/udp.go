@@ -25,6 +25,7 @@ type udpFlow struct {
 	lastUp   atomic.Int64
 	runFrom  atomic.Int64 // 0: no uplink since the newest downlink
 	gapFrom  atomic.Int64 // 0: no gap open; else the time the gap is counted in udp_gap_ms up to
+	closed   atomic.Bool
 }
 
 func newUDPFlow(o *Outbound) *udpFlow {
@@ -43,6 +44,10 @@ func (f *udpFlow) onDown(ts int64) {
 
 // onUp opens a gap once the uplink has sent through udpGapThreshold of downlink silence.
 func (f *udpFlow) onUp(ts int64) {
+	if f.closed.Load() {
+		return
+	}
+	down := f.lastDown.Load()
 	prevUp := f.lastUp.Swap(ts)
 	run := f.runFrom.Load()
 	if run == 0 || ts-prevUp >= int64(udpGapThreshold) {
@@ -50,35 +55,54 @@ func (f *udpFlow) onUp(ts int64) {
 			return
 		}
 		f.runFrom.Store(ts)
+		if f.lastDown.Load() != down {
+			// a downlink packet came in meanwhile and cleared the run: this uplink was before it
+			f.runFrom.CompareAndSwap(ts, 0)
+		}
 		return
 	}
-	down := f.lastDown.Load()
 	if down == 0 || f.gapFrom.Load() != 0 {
 		return
 	}
 	from := max(down, run)
-	if ts-from < int64(udpGapThreshold) || !f.gapFrom.CompareAndSwap(0, from) {
-		return
+	// a downlink packet racing this one only ends the gap at once: it was a real silence of the threshold
+	if ts-from >= int64(udpGapThreshold) && f.gapFrom.CompareAndSwap(0, from) {
+		f.o.udpGaps.Add(1)
 	}
-	if f.lastDown.Load() != down {
-		// a downlink packet came in between: no gap
-		f.gapFrom.CompareAndSwap(from, 0)
-		return
-	}
-	f.o.udpGaps.Add(1)
 }
 
-// endGap adds the rest of an open gap to udp_gap_ms and closes it.
+// endGap closes an open gap at ts, or at the newest uplink packet if the uplink paused before ts:
+// a gap is downlink silence while the uplink keeps sending, so a flow silent both ways stops adding.
 func (f *udpFlow) endGap(ts int64) {
 	if from := f.gapFrom.Swap(0); from != 0 {
-		addGapMs(f.o, ts-from)
+		addGapMs(f.o, min(ts, f.upEnd(ts))-from)
 	}
 }
 
-// poll adds the time of an open gap so far, so a long gap shows while it lasts.
+// upEnd is ts, or the newest uplink packet when the uplink has paused for the threshold.
+func (f *udpFlow) upEnd(ts int64) int64 {
+	if up := f.lastUp.Load(); ts-up >= int64(udpGapThreshold) {
+		return up
+	}
+	return ts
+}
+
+// poll adds the time of an open gap so far (up to the newest uplink packet), so a long gap shows
+// while it lasts; a gap whose uplink has paused for the threshold ends at its newest uplink packet.
 func (f *udpFlow) poll(ts int64) {
-	if from := f.gapFrom.Load(); from != 0 && ts > from && f.gapFrom.CompareAndSwap(from, ts) {
-		addGapMs(f.o, ts-from)
+	from := f.gapFrom.Load()
+	if from == 0 {
+		return
+	}
+	if end := f.upEnd(ts); end < ts {
+		if f.gapFrom.CompareAndSwap(from, 0) {
+			addGapMs(f.o, end-from)
+		}
+		return
+	}
+	// counted up to the newest uplink packet: if the uplink is pausing now, the rest is not a gap yet
+	if up := min(ts, f.lastUp.Load()); up > from && f.gapFrom.CompareAndSwap(from, up) {
+		addGapMs(f.o, up-from)
 	}
 }
 
