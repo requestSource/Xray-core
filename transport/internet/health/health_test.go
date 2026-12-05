@@ -405,7 +405,9 @@ func TestQUICPollAndCloseNoDoubleCount(t *testing.T) {
 	var sent, lost atomic.Uint64
 	ctx := context.WithValue(context.Background(), probeKey{}, &probe{o: o})
 	connCtx, closeConn := context.WithCancel(context.Background())
-	TrackQUIC(ctx, connCtx, func() (uint64, uint64, time.Duration) { return sent.Load(), lost.Load(), 120 * time.Millisecond })
+	TrackQUIC(ctx, connCtx, func() QUICSample {
+		return QUICSample{Sent: sent.Load(), Lost: lost.Load(), RxBytes: 10 * sent.Load(), RxPkts: sent.Load(), SRTT: 120 * time.Millisecond}
+	})
 	var q *quicConn
 	registry.Lock()
 	for k := range registry.quics {
@@ -435,6 +437,9 @@ func TestQUICPollAndCloseNoDoubleCount(t *testing.T) {
 	q.poll()
 	if value(m, "q", "quic_pkts_sent") != 250 || value(m, "q", "quic_pkts_lost") != 5 {
 		t.Errorf("sent/lost = %d/%d, want 250/5", value(m, "q", "quic_pkts_sent"), value(m, "q", "quic_pkts_lost"))
+	}
+	if value(m, "q", "underlay_rx_bytes") != 2500 || value(m, "q", "underlay_rx_pkts") != 250 {
+		t.Errorf("underlay rx bytes/pkts = %d/%d, want 2500/250", value(m, "q", "underlay_rx_bytes"), value(m, "q", "underlay_rx_pkts"))
 	}
 	// polls at 0 and 0 again, close: 3 RTT samples in [100, 200) ms
 	if got := value(m, "q", "rtt_lt200ms"); got != 3 {

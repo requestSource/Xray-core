@@ -160,7 +160,10 @@ func runQUICLoopback(t *testing.T, tc quicCase) func(name string) int64 {
 	} else {
 		congestion.UseBBRCounted(conn, bbr.ProfileStandard, lost)
 	}
-	TrackQUIC(ctx, conn.Context(), func() (uint64, uint64, time.Duration) { return lost.Stats(conn) })
+	TrackQUIC(ctx, conn.Context(), func() QUICSample {
+		s := lost.Stats(conn)
+		return QUICSample{Sent: s.PacketsSent, Lost: s.PacketsLost, RxBytes: s.BytesReceived, RxPkts: s.PacketsReceived, SRTT: s.SmoothedRTT}
+	})
 
 	st := common.Must2(conn.OpenStreamSync(dctx))
 	if tc.upBytes > 0 {
@@ -223,6 +226,9 @@ func TestQUICLossAndRTTLoopback(t *testing.T) {
 			}
 			pct := float64(lost) * 100 / float64(sent)
 			t.Logf("sent %d lost %d (%.1f%%)", sent, lost, pct)
+			if v("underlay_rx_pkts") <= 0 || v("underlay_rx_bytes") <= v("underlay_rx_pkts") {
+				t.Errorf("underlay rx bytes/pkts = %d/%d, want the packets the client received", v("underlay_rx_bytes"), v("underlay_rx_pkts"))
+			}
 			if pct < c.lossMin || pct > c.lossMax {
 				t.Errorf("lost %.1f%%, want [%.1f, %.1f]", pct, c.lossMin, c.lossMax)
 			}

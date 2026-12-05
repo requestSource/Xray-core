@@ -6,15 +6,22 @@ import (
 	"time"
 )
 
-// QUICStats reads a QUIC connection's cumulative packet counters and smoothed RTT.
-type QUICStats func() (sent, lost uint64, srtt time.Duration)
+// QUICSample is one read of a QUIC connection: its cumulative packets sent and lost, what it
+// received (bytes and packets, the underlay receive of netloss step 10 B) and its smoothed RTT.
+type QUICSample struct {
+	Sent, Lost, RxBytes, RxPkts uint64
+	SRTT                        time.Duration
+}
+
+// QUICStats reads a QUIC connection.
+type QUICStats func() QUICSample
 
 type quicConn struct {
-	o          *Outbound
-	read       QUICStats
-	mu         sync.Mutex
-	closed     bool
-	sent, lost uint64
+	o                           *Outbound
+	read                        QUICStats
+	mu                          sync.Mutex
+	closed                      bool
+	sent, lost, rxBytes, rxPkts uint64
 }
 
 // TrackQUIC follows a QUIC connection that the dial in ctx opened, every poll interval and once
@@ -48,8 +55,10 @@ func (q *quicConn) poll() {
 
 // sample adds the packet deltas since the last read and one RTT sample. q.mu held.
 func (q *quicConn) sample() {
-	sent, lost, srtt := q.read()
-	addDelta(q.o.quicSent, sent, &q.sent)
-	addDelta(q.o.quicLost, lost, &q.lost)
-	q.o.rttSample(srtt)
+	s := q.read()
+	addDelta(q.o.quicSent, s.Sent, &q.sent)
+	addDelta(q.o.quicLost, s.Lost, &q.lost)
+	addDelta(q.o.rxBytes, s.RxBytes, &q.rxBytes)
+	addDelta(q.o.rxPkts, s.RxPkts, &q.rxPkts)
+	q.o.rttSample(s.SRTT)
 }

@@ -86,6 +86,7 @@ type Outbound struct {
 
 	tcpOut, tcpRetrans, tcpTimeouts stats.Counter
 	quicSent, quicLost              stats.Counter
+	rxBytes, rxPkts                 stats.Counter // underlay receive (QUIC)
 	rtt                             [len(rttNames)]stats.Counter
 
 	wgLastHS, wgHSTotal stats.Counter
@@ -142,6 +143,8 @@ func NewOutbound(sm stats.Manager, tag string, kind Kind) *Outbound {
 	if kind == KindQUIC {
 		o.quicSent = reg("quic_pkts_sent")
 		o.quicLost = reg("quic_pkts_lost")
+		o.rxBytes = reg("underlay_rx_bytes")
+		o.rxPkts = reg("underlay_rx_pkts")
 		for i := range o.rtt {
 			o.rtt[i] = reg(rttNames[i])
 		}

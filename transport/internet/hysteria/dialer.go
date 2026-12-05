@@ -222,8 +222,9 @@ func (c *client) dial(ctx context.Context) error {
 		panic(quicParams.Congestion)
 	}
 
-	health.TrackQUIC(ctx, conn.Context(), func() (uint64, uint64, time.Duration) {
-		return lost.Stats(conn)
+	health.TrackQUIC(ctx, conn.Context(), func() health.QUICSample {
+		s := lost.Stats(conn)
+		return health.QUICSample{Sent: s.PacketsSent, Lost: s.PacketsLost, RxBytes: s.BytesReceived, RxPkts: s.PacketsReceived, SRTT: s.SmoothedRTT}
 	})
 
 	c.pktConn = pktConn

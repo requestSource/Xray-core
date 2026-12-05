@@ -2,7 +2,6 @@ package congestion
 
 import (
 	"sync/atomic"
-	"time"
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/congestion"
@@ -47,13 +46,12 @@ func UseBrutalCounted(conn *quic.Conn, tx uint64, disableLossCompensation bool, 
 	l.set(conn, brutal.NewBrutalSender(tx, disableLossCompensation))
 }
 
-// Stats reads the packets the connection sent and lost and its smoothed RTT. lost adds what l
-// counted to what quic-go's own sender counted (reno keeps cubic, and then l stays 0).
-func (l *Lost) Stats(conn *quic.Conn) (sent, lost uint64, srtt time.Duration) {
+// Stats is the connection's ConnectionStats with PacketsLost adding what l counted to what
+// quic-go's own sender counted (reno keeps cubic, and then l stays 0).
+func (l *Lost) Stats(conn *quic.Conn) quic.ConnectionStats {
 	s := conn.ConnectionStats()
-	lost = s.PacketsLost
 	if l != nil {
-		lost += l.n.Load()
+		s.PacketsLost += l.n.Load()
 	}
-	return s.PacketsSent, lost, s.SmoothedRTT
+	return s
 }
