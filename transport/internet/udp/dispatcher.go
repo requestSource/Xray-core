@@ -20,6 +20,9 @@ import (
 
 type ResponseCallback func(ctx context.Context, packet *udp.Packet)
 
+// idleTimeout tears a flow down after this long with no packet either way.
+var idleTimeout = time.Minute
+
 type connEntry struct {
 	link   *transport.Link
 	timer  *signal.ActivityTimer
@@ -99,7 +102,7 @@ func (v *Dispatcher) getInboundRay(ctx context.Context, dest net.Destination) (*
 		cancel: cancel,
 	}
 
-	entry.timer = signal.CancelAfterInactivity(ctx, entry.terminate, time.Minute)
+	entry.timer = signal.CancelAfterInactivity(ctx, entry.terminate, idleTimeout)
 	v.conn = entry
 	go handleInput(ctx, entry, dest, v.callback, v.callClose)
 	return entry, nil
@@ -114,6 +117,9 @@ func (v *Dispatcher) Dispatch(ctx context.Context, destination net.Destination, 
 		errors.LogInfoInner(ctx, err, "failed to get inbound")
 		return
 	}
+	// uplink keeps the flow as downlink does (netloss step 8): it goes only
+	// after idleTimeout with no packet either way
+	conn.timer.Update()
 	outputStream := conn.link.Writer
 	if outputStream != nil {
 		if err := outputStream.WriteMultiBuffer(buf.MultiBuffer{payload}); err != nil {
