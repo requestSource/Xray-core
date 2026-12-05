@@ -52,8 +52,9 @@ func (f *udpFlow) onUp(ts int64) {
 	// this still sees the pause
 	prevUp := f.lastUp.Load()
 	run := f.runFrom.Load()
-	if run != 0 && ts-prevUp >= int64(udpGapThreshold) {
-		// the uplink paused before this packet (between polls): an open gap ended at its last packet
+	if ts-prevUp >= int64(udpGapThreshold) {
+		// the uplink paused before this packet (between polls): an open gap ended at its last
+		// packet, also when a downlink packet is closing it right now (it would end it there too)
 		if from := f.gapFrom.Swap(0); from != 0 {
 			addGapMs(f.o, prevUp-from)
 		}
