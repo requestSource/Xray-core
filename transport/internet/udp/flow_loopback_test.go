@@ -371,19 +371,21 @@ func TestUDPFlowLoopbackIdleTornDown(t *testing.T) {
 	t.Fatal("idle flow not torn down within 125 s")
 }
 
-// Downlink pauses longer than the idle period while the uplink goes on (a
-// call where the far side is silent for a while): the flow stays.
+// Downlink pauses for two idle periods while the uplink goes on (a call where
+// the far side is silent for a while): the flow stays. The timer checks once a
+// period and a downlink mark survives one check, so a pause shorter than two
+// periods would pass even if uplink did not count.
 func TestUDPFlowLoopbackDownlinkPause(t *testing.T) {
 	flowSeconds(t)
 	r := newFlowRig(t)
 	r.echo.reply.Store(true)
 	r.send(20 * time.Second)
 	r.echo.reply.Store(false)
-	r.send(80 * time.Second)
+	r.send(125 * time.Second)
 	r.echo.reply.Store(true)
-	r.send(20 * time.Second)
+	r.send(10 * time.Second)
 	r.report(t)
 	if n := len(r.stub.list()); n != 1 || r.echo.portCount() != 1 {
-		t.Fatalf("flow with an 80 s downlink pause: %d associations, %d source ports; want 1 and 1", n, r.echo.portCount())
+		t.Fatalf("flow with a 125 s downlink pause: %d associations, %d source ports; want 1 and 1", n, r.echo.portCount())
 	}
 }
