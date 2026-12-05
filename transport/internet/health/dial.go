@@ -18,7 +18,8 @@ import (
 // Dial runs one dial of the outbound and counts its result. The returned connection is a
 // *stat.CounterConnection whose counters forward to up and down (either may be nil) and watch the
 // stream for stalls, so code that unwraps CounterConnection (XTLS Vision) keeps working.
-// A UDP destination (a datagram flow carried by the proxy) gets no stall watch: no reply is normal there.
+// A UDP destination (a datagram flow carried by the proxy) gets no stall watch, since no reply is
+// normal there; it is watched for downlink gaps instead (udp.go).
 func (o *Outbound) Dial(ctx context.Context, udp bool, dial func(context.Context) (stat.Connection, error), up, down stats.Counter) (stat.Connection, error) {
 	p := &probe{o: o}
 	conn, err := dial(context.WithValue(ctx, probeKey{}, p))
@@ -30,10 +31,20 @@ func (o *Outbound) Dial(ctx context.Context, udp bool, dial func(context.Context
 		o.dialOK.Add(1)
 	}
 	if udp {
-		if up == nil && down == nil {
-			return conn, nil
-		}
-		return &stat.CounterConnection{Connection: conn, ReadCounter: down, WriteCounter: up}, nil
+		f := newUDPFlow(o)
+		w := weak.Make(f)
+		var once sync.Once
+		return &stat.CounterConnection{
+			Connection:   conn,
+			ReadCounter:  &udpCounter{base: down, f: f, down: true},
+			WriteCounter: &udpCounter{base: up, f: f},
+			OnClose: func() {
+				once.Do(func() {
+					f.endGap(now())
+					unregister(func() { delete(registry.udps, w) })
+				})
+			},
+		}, nil
 	}
 	s := &stream{o: o}
 	w := weak.Make(s)

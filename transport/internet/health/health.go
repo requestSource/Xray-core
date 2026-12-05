@@ -2,7 +2,9 @@
 //
 // Counters are registered in the stats manager as
 // outbound>>>TAG>>>health>>>NAME and inbound>>>TAG>>>health>>>NAME. They are
-// cumulative since the process started, except wg_last_hs_unix, which is a gauge.
+// cumulative since the process started, except wg_last_hs_unix, which is a gauge. udp_gaps counts
+// datagram flows that went 3 s without a downlink packet while their uplink kept sending; udp_gap_ms
+// is the time they spent so, added at the gap's end and at every poll while it is open.
 // A counter that is not registered is not measurable on that path or OS.
 //
 // Nothing here runs unless an Outbound was created: with the flag off there are
@@ -80,6 +82,8 @@ type Outbound struct {
 	stalls   stats.Counter
 	stallsDn stats.Counter
 
+	udpGaps, udpGapMs stats.Counter
+
 	tcpOut, tcpRetrans, tcpTimeouts stats.Counter
 	quicSent, quicLost              stats.Counter
 	rtt                             [len(rttNames)]stats.Counter
@@ -133,6 +137,8 @@ func NewOutbound(sm stats.Manager, tag string, kind Kind) *Outbound {
 	}
 	o.stalls = reg("stalls")
 	o.stallsDn = reg("stalls_down")
+	o.udpGaps = reg("udp_gaps")
+	o.udpGapMs = reg("udp_gap_ms")
 	if kind == KindQUIC {
 		o.quicSent = reg("quic_pkts_sent")
 		o.quicLost = reg("quic_pkts_lost")
@@ -201,6 +207,7 @@ var registry struct {
 	running bool
 	socks   map[weak.Pointer[tcpConn]]struct{}
 	streams map[weak.Pointer[stream]]struct{}
+	udps    map[weak.Pointer[udpFlow]]struct{}
 	quics   map[*quicConn]struct{}
 	wgs     map[*wgDevice]struct{}
 }
@@ -236,6 +243,7 @@ func pollLoop(interval time.Duration) {
 type snapshot struct {
 	socks   []*tcpConn
 	streams []*stream
+	udps    []*udpFlow
 	quics   []*quicConn
 	wgs     []*wgDevice
 }
@@ -243,7 +251,7 @@ type snapshot struct {
 // tick reads every live source once. It returns false, and marks the poller stopped, when nothing
 // is registered.
 func (s *snapshot) tick() bool {
-	s.socks, s.streams, s.quics, s.wgs = s.socks[:0], s.streams[:0], s.quics[:0], s.wgs[:0]
+	s.socks, s.streams, s.udps, s.quics, s.wgs = s.socks[:0], s.streams[:0], s.udps[:0], s.quics[:0], s.wgs[:0]
 	registry.Lock()
 	for w := range registry.socks {
 		if c := w.Value(); c != nil {
@@ -259,13 +267,20 @@ func (s *snapshot) tick() bool {
 			delete(registry.streams, w)
 		}
 	}
+	for w := range registry.udps {
+		if f := w.Value(); f != nil {
+			s.udps = append(s.udps, f)
+		} else {
+			delete(registry.udps, w)
+		}
+	}
 	for q := range registry.quics {
 		s.quics = append(s.quics, q)
 	}
 	for d := range registry.wgs {
 		s.wgs = append(s.wgs, d)
 	}
-	if len(s.socks)+len(s.streams)+len(s.quics)+len(s.wgs) == 0 {
+	if len(s.socks)+len(s.streams)+len(s.udps)+len(s.quics)+len(s.wgs) == 0 {
 		registry.running = false
 		registry.Unlock()
 		return false
@@ -279,6 +294,9 @@ func (s *snapshot) tick() bool {
 	for _, st := range s.streams {
 		st.poll(ts)
 	}
+	for _, f := range s.udps {
+		f.poll(ts)
+	}
 	for _, q := range s.quics {
 		q.poll()
 	}
@@ -287,6 +305,7 @@ func (s *snapshot) tick() bool {
 	}
 	clear(s.socks)
 	clear(s.streams)
+	clear(s.udps)
 	clear(s.quics)
 	clear(s.wgs)
 	return true
@@ -295,6 +314,7 @@ func (s *snapshot) tick() bool {
 func init() {
 	registry.socks = make(map[weak.Pointer[tcpConn]]struct{})
 	registry.streams = make(map[weak.Pointer[stream]]struct{})
+	registry.udps = make(map[weak.Pointer[udpFlow]]struct{})
 	registry.quics = make(map[*quicConn]struct{})
 	registry.wgs = make(map[*wgDevice]struct{})
 }

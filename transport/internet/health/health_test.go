@@ -340,13 +340,17 @@ func TestDialCountsAndClassifies(t *testing.T) {
 	}, nil, nil)
 	DialFailed(later, errors.New("upload failed"))
 	SystemDialed(later, nil, errors.New("redial failed"))
-	// a datagram flow: counted, no stall watch
+	// a datagram flow: counted, the gap watch and no stall watch
 	if c, _ := o.Dial(context.Background(), true, func(ctx context.Context) (stat.Connection, error) {
 		return &net.TCPConn{}, nil
 	}, nil, nil); c == nil {
 		t.Fatal("UDP dial returned nil")
-	} else if _, wrapped := c.(*stat.CounterConnection); wrapped {
-		t.Error("UDP dial without traffic counters is wrapped")
+	} else if cc, ok := c.(*stat.CounterConnection); !ok || cc.OnReadError != nil {
+		t.Error("UDP dial: want the gap watch without the stall watch")
+	} else if _, gap := cc.ReadCounter.(*udpCounter); !gap {
+		t.Errorf("UDP dial: read counter is %T, want *udpCounter", cc.ReadCounter)
+	} else {
+		cc.OnClose()
 	}
 
 	want := map[string]int64{"dial_ok": 3, "dial_fail_refused": 1, "dial_fail_tls": 1, "dial_fail_timeout": 1, "dial_fail_reset": 0, "dial_fail_other": 0}

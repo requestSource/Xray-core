@@ -3,8 +3,11 @@ package outbound_test
 import (
 	"context"
 	"io"
+	gonet "net"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/xtls/xray-core/app/policy"
 	. "github.com/xtls/xray-core/app/proxyman/outbound"
@@ -21,6 +24,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/health"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	_ "github.com/xtls/xray-core/transport/internet/tcp"
+	_ "github.com/xtls/xray-core/transport/internet/udp"
 )
 
 // healthHandler builds an outbound handler with the given system stats policy.
@@ -143,6 +147,7 @@ func TestHealthDialOKAndRefused(t *testing.T) {
 	}
 }
 
+// A datagram flow gets the UDP gap watch, not the stall watch (no read-error hook).
 func TestHealthNoStallWatchOnUDPTarget(t *testing.T) {
 	dest, stop := loopbackServer(t)
 	defer stop()
@@ -153,8 +158,65 @@ func TestHealthNoStallWatchOnUDPTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if cc, ok := conn.(*stat.CounterConnection); ok && cc.OnClose != nil {
-		t.Error("UDP target got a stall watch")
+	if cc, ok := conn.(*stat.CounterConnection); !ok || cc.OnReadError != nil || cc.OnClose == nil {
+		t.Error("UDP target: want the gap watch (close hook, no read-error hook)")
+	}
+}
+
+// A UDP echo on loopback that stops answering for 4 s while the client keeps sending is one gap of
+// about 4 s in the outbound's counters.
+func TestHealthUDPGapLoopback(t *testing.T) {
+	pc, err := gonet.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	var mute atomic.Bool
+	go func() {
+		b := make([]byte, 1500)
+		for {
+			n, addr, err := pc.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			if !mute.Load() {
+				pc.WriteTo(b[:n], addr)
+			}
+		}
+	}()
+	dest := net.UDPDestination(net.LocalHostIP, net.Port(pc.LocalAddr().(*gonet.UDPAddr).Port))
+	h, sm, ctx := healthHandler(t, &policy.SystemPolicy_Stats{Health: true}, "proxy", socksProxy())
+	conn, err := h.Dial(ctx, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		b := make([]byte, 1500)
+		for {
+			if _, err := conn.Read(b); err != nil {
+				return
+			}
+		}
+	}()
+	send := func(d time.Duration) {
+		for end := time.Now().Add(d); time.Now().Before(end); {
+			if _, err := conn.Write([]byte("voice")); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	send(time.Second)
+	mute.Store(true)
+	send(4 * time.Second)
+	mute.Store(false)
+	send(time.Second)
+	conn.Close()
+
+	got := healthCounters(sm)
+	gaps, gapMs := got["outbound>>>proxy>>>health>>>udp_gaps"], got["outbound>>>proxy>>>health>>>udp_gap_ms"]
+	if gaps != 1 || gapMs < 3800 || gapMs > 4400 {
+		t.Fatalf("udp_gaps=%d udp_gap_ms=%d, want 1 and about 4000", gaps, gapMs)
 	}
 }
 
