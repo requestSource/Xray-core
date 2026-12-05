@@ -161,3 +161,30 @@ func TestUDPGapEndsWhenUplinkStops(t *testing.T) {
 		t.Fatalf("udp_gaps=%d udp_gap_ms=%d, want 1 and %d", g, gm, (lastUp-start)/ms)
 	}
 }
+
+// An uplink pause of 3-5 s between polls ends the open gap at its last uplink packet.
+func TestUDPGapEndsAtPauseBetweenPolls(t *testing.T) {
+	clock := fakeClock(t)
+	m := newManager(t)
+	o := NewOutbound(m, "s", KindStream)
+	ms := int64(time.Millisecond)
+	f := &udpFlow{o: o}
+	for range 50 {
+		clock.Add(20 * ms)
+		f.onUp(now())
+		f.onDown(now())
+	}
+	start := clock.Load() + 20*ms
+	for range 250 {
+		clock.Add(20 * ms)
+		f.onUp(now())
+	}
+	lastUp := clock.Load()
+	clock.Add(4000 * ms)
+	f.onUp(now()) // the uplink comes back after 4 s, before any poll
+	clock.Add(1000 * ms)
+	f.poll(now())
+	if g, gm := value(m, "s", "udp_gaps"), value(m, "s", "udp_gap_ms"); g != 1 || gm != (lastUp-start)/ms {
+		t.Fatalf("udp_gaps=%d udp_gap_ms=%d, want 1 and %d", g, gm, (lastUp-start)/ms)
+	}
+}
