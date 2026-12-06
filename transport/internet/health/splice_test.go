@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -39,11 +40,11 @@ func (r *timedReader) Read(b []byte) (int, error) {
 	return min(r.chunk, len(b)), nil
 }
 
-func dialWatched(t *testing.T, o *Outbound) *stat.CounterConnection {
+func dialWatched(t *testing.T, o *Outbound, down stats.Counter) *stat.CounterConnection {
 	t.Helper()
 	a, b := net.Pipe()
 	t.Cleanup(func() { a.Close(); b.Close() })
-	conn, err := o.Dial(context.Background(), false, func(context.Context) (stat.Connection, error) { return a, nil }, nil, nil)
+	conn, err := o.Dial(context.Background(), false, func(context.Context) (stat.Connection, error) { return a, nil }, nil, down)
 	common.Must(err)
 	return conn.(*stat.CounterConnection)
 }
@@ -57,8 +58,11 @@ func TestSpliceCopyNoFalseStall(t *testing.T) {
 	o := NewOutbound(m, "sp", KindStream)
 	sec := int64(time.Second)
 
+	down, err := m.RegisterCounter("outbound>>>sp>>>traffic>>>downlink")
+	common.Must(err)
 	run := func(useSource bool) {
-		conn := dialWatched(t, o)
+		down.Set(0)
+		conn := dialWatched(t, o, down)
 		s := conn.ReadCounter.(*streamCounter).s
 		conn.WriteCounter.Add(100) // Vision writes uplink while the download runs
 		r := &timedReader{clock: clock, step: sec, chunk: 32 << 10, n: 10, err: io.EOF, poll: func() { s.check(now()) }}
@@ -73,6 +77,9 @@ func TestSpliceCopyNoFalseStall(t *testing.T) {
 		}
 		if useSource != counted {
 			t.Fatalf("SpliceSource counted=%v for a watched stream", counted)
+		}
+		if got := down.Value(); w == 0 || got != w {
+			t.Fatalf("useSource=%v: downlink = %d, want the copied bytes once (%d)", useSource, got, w)
 		}
 		conn.Close()
 	}
@@ -93,7 +100,7 @@ func TestSpliceCopyResetEndsDownGap(t *testing.T) {
 	clock := fakeClock(t)
 	m := newManager(t)
 	o := NewOutbound(m, "sr", KindStream)
-	conn := dialWatched(t, o)
+	conn := dialWatched(t, o, nil)
 	ms := int64(time.Millisecond)
 	// 8 x 16 KiB in 1.6 s, then 6 s of nothing, then a reset from the server
 	r := &timedReader{clock: clock, step: 200 * ms, chunk: 16 << 10, n: 8, err: syscall.ECONNRESET, errAfter: 6000 * ms}
@@ -106,6 +113,21 @@ func TestSpliceCopyResetEndsDownGap(t *testing.T) {
 	}
 	if got := value(m, "sr", "stalls_down"); got != 1 {
 		t.Fatalf("reset after a 6 s gap following 128 KiB: stalls_down = %d, want 1", got)
+	}
+}
+
+// Our own close of the raw socket before OnClose ran (net.ErrClosed) ends the download, no stall.
+func TestSpliceCopyOwnCloseNoStall(t *testing.T) {
+	clock := fakeClock(t)
+	m := newManager(t)
+	o := NewOutbound(m, "sc", KindStream)
+	conn := dialWatched(t, o, nil)
+	ms := int64(time.Millisecond)
+	r := &timedReader{clock: clock, step: 200 * ms, chunk: 16 << 10, n: 8, err: net.ErrClosed, errAfter: 6000 * ms}
+	src, _ := SpliceSource(r, conn.ReadCounter)
+	_, _ = io.Copy(io.Discard, src)
+	if got := value(m, "sc", "stalls_down"); got != 0 {
+		t.Fatalf("own close after a 6 s gap: stalls_down = %d, want 0", got)
 	}
 }
 

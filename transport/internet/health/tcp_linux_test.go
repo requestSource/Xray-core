@@ -74,3 +74,14 @@ func TestTCPLinuxCountersAndClose(t *testing.T) {
 	}
 	waitIdle(t)
 }
+
+func TestKernelAtLeast(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"5.15.123-android13-4-g1234": true, "4.19.0": true, "4.14.190-perf+": false,
+		"3.18.140": false, "6.8.0-49-generic": true, "4.20": true, "": false, "x": false,
+	} {
+		if got := kernelAtLeast(rel, 4, 19); got != want {
+			t.Errorf("%q: %v, want %v", rel, got, want)
+		}
+	}
+}

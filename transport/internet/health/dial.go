@@ -171,9 +171,10 @@ func (s *stream) gapEnded(ts int64) {
 	}
 }
 
-// onReadError ends a downlink gap with an error: a clean EOF and our own close are not stalls.
+// onReadError ends a downlink gap with an error: a clean EOF and our own close are not stalls
+// (net.ErrClosed covers a close of the socket that ran before OnClose marked the stream closing).
 func (s *stream) onReadError(err error) {
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 		return
 	}
 	s.mu.Lock()

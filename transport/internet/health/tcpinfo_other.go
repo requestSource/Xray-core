@@ -12,6 +12,8 @@ const tcpInfoSupported = false
 
 const tcpTimeoutsSupported = false
 
+func tcpBytesSupported() bool { return false }
+
 func readTCPInfo(*net.TCPConn) (tcpTotals, time.Duration, bool) {
 	return tcpTotals{}, 0, false
 }

@@ -103,8 +103,10 @@ func (o *Outbound) enableTCP() {
 	o.tcpOnce.Do(func() {
 		o.rst = o.reg("rst_midstream")
 		if tcpInfoSupported {
-			o.tcpOut = o.reg("tcp_bytes_out")
-			o.tcpRetrans = o.reg("tcp_bytes_retrans")
+			if tcpBytesSupported() {
+				o.tcpOut = o.reg("tcp_bytes_out")
+				o.tcpRetrans = o.reg("tcp_bytes_retrans")
+			}
 			if tcpTimeoutsSupported {
 				o.tcpTimeouts = o.reg("tcp_timeouts")
 			}

@@ -13,6 +13,9 @@ const tcpInfoSupported = true
 // tcpTimeoutsSupported: TimeoutEpisodes is in TCP_INFO_v0.
 const tcpTimeoutsSupported = true
 
+// tcpBytesSupported: BytesOut and BytesRetrans are in TCP_INFO_v0.
+func tcpBytesSupported() bool { return true }
+
 // sioTCPInfo is SIO_TCP_INFO, _WSAIORW(IOC_VENDOR, 39).
 const sioTCPInfo = 0xD8000027
 
