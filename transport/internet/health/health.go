@@ -97,14 +97,17 @@ type Outbound struct {
 	reg     func(string) stats.Counter
 }
 
-// enableTCP registers rst_midstream and, where SIO_TCP_INFO exists, tcp_* and the RTT histogram.
+// enableTCP registers rst_midstream and, where TCP info can be read (SIO_TCP_INFO, Linux TCP_INFO),
+// tcp_* and the RTT histogram; tcp_timeouts only where the OS counts timeouts per socket.
 func (o *Outbound) enableTCP() {
 	o.tcpOnce.Do(func() {
 		o.rst = o.reg("rst_midstream")
 		if tcpInfoSupported {
 			o.tcpOut = o.reg("tcp_bytes_out")
 			o.tcpRetrans = o.reg("tcp_bytes_retrans")
-			o.tcpTimeouts = o.reg("tcp_timeouts")
+			if tcpTimeoutsSupported {
+				o.tcpTimeouts = o.reg("tcp_timeouts")
+			}
 			for i := range o.rtt {
 				o.rtt[i] = o.reg(rttNames[i])
 			}

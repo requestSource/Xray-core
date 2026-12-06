@@ -124,7 +124,7 @@ func (c *tcpConn) sample() {
 }
 
 func addDelta(counter interface{ Add(int64) int64 }, value uint64, last *uint64) {
-	if value > *last {
+	if counter != nil && value > *last {
 		counter.Add(int64(value - *last))
 		*last = value
 	}

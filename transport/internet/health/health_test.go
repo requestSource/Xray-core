@@ -87,10 +87,13 @@ func TestNewOutboundCounters(t *testing.T) {
 	if value(m, "s", "rst_midstream") != 0 {
 		t.Error("rst_midstream not registered with the first TCP socket")
 	}
-	for _, name := range []string{"tcp_bytes_out", "tcp_bytes_retrans", "tcp_timeouts", "rtt_lt50ms", "rtt_ge800ms"} {
+	for _, name := range []string{"tcp_bytes_out", "tcp_bytes_retrans", "rtt_lt50ms", "rtt_ge800ms"} {
 		if got := value(m, "s", name); (got == 0) != tcpInfoSupported {
 			t.Errorf("stream outbound %s = %d with tcpInfoSupported=%v", name, got, tcpInfoSupported)
 		}
+	}
+	if got := value(m, "s", "tcp_timeouts"); (got == 0) != tcpTimeoutsSupported {
+		t.Errorf("stream outbound tcp_timeouts = %d with tcpTimeoutsSupported=%v", got, tcpTimeoutsSupported)
 	}
 	for _, name := range []string{"quic_pkts_sent", "quic_pkts_lost", "rtt_lt100ms"} {
 		if value(m, "q", name) != 0 {
