@@ -776,8 +776,10 @@ func CopyRawConnIfExist(ctx context.Context, readerConn net.Conn, writerConn net
 			if inTimer != nil {
 				inTimer.SetTimeout(24 * time.Hour)
 			}
-			w, err := tc.ReadFrom(readerConn)
-			if readCounter != nil {
+			// fork (net health): a watched stream counts its downlink as it moves, not once at the end
+			src, counted := health.SpliceSource(readerConn, readCounter)
+			w, err := tc.ReadFrom(src)
+			if readCounter != nil && !counted {
 				readCounter.Add(w) // outbound stats
 			}
 			if writeCounter != nil {

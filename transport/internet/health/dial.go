@@ -234,3 +234,35 @@ func (c *streamCounter) Add(d int64) int64 {
 	}
 	return 0
 }
+
+// SpliceSource is the reader the splice copy of a stream should read from (proxy.CopyRawConnIfExist).
+// That copy reports its bytes to the read counter once, when it returns: a stream watched here would
+// see an uplink write during a long download and no downlink byte for its whole length, a false
+// stall (Linux and Android, where Vision splices). When c is the read counter of a watched stream,
+// the returned reader adds each read to c as it happens, and passes a read error on as Read would;
+// counted is then true and the caller must not add the copy's total to c again. Otherwise it
+// returns r and false. The wrapped socket under a watched stream never splices anyway (tcpConn
+// hides *net.TCPConn), so the copy keeps its cost.
+func SpliceSource(r io.Reader, c stats.Counter) (src io.Reader, counted bool) {
+	sc, ok := c.(*streamCounter)
+	if !ok || !sc.down {
+		return r, false
+	}
+	return &spliceReader{r: r, c: sc}, true
+}
+
+type spliceReader struct {
+	r io.Reader
+	c *streamCounter
+}
+
+func (s *spliceReader) Read(b []byte) (int, error) {
+	n, err := s.r.Read(b)
+	if n > 0 {
+		s.c.Add(int64(n))
+	}
+	if err != nil {
+		s.c.s.onReadError(err)
+	}
+	return n, err
+}
