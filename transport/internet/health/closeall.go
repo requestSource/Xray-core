@@ -2,7 +2,9 @@ package health
 
 import (
 	"errors"
+	"runtime"
 	"sync"
+	"weak"
 )
 
 // ErrOutboundClosed is the error of a dial of an outbound whose handler was closed.
@@ -11,10 +13,12 @@ var ErrOutboundClosed = errors.New("health: outbound closed")
 // sockets are the system TCP sockets an outbound's dials opened and have not closed yet. Closing
 // the handler closes them: sessions run on contexts that the instance's Close does not cancel
 // (dialerProxy, XHTTP), so without this they keep their sockets until an idle timeout.
+// The set is weak: a socket its dialer dropped without Close (a failed TLS or REALITY handshake)
+// is still freed, and closed, by the GC as before; its entry goes with it.
 type sockets struct {
 	mu     sync.Mutex
 	closed bool
-	conns  map[*tcpConn]struct{}
+	conns  map[weak.Pointer[tcpConn]]struct{}
 }
 
 // track adds c, or reports false once the outbound is closed.
@@ -26,16 +30,22 @@ func (o *Outbound) track(c *tcpConn) bool {
 		return false
 	}
 	if s.conns == nil {
-		s.conns = make(map[*tcpConn]struct{})
+		s.conns = make(map[weak.Pointer[tcpConn]]struct{})
 	}
-	s.conns[c] = struct{}{}
+	w := weak.Make(c)
+	s.conns[w] = struct{}{}
+	runtime.AddCleanup(c, o.untrackWeak, w)
 	return true
 }
 
 func (o *Outbound) untrack(c *tcpConn) {
+	o.untrackWeak(weak.Make(c))
+}
+
+func (o *Outbound) untrackWeak(w weak.Pointer[tcpConn]) {
 	s := &o.socks
 	s.mu.Lock()
-	delete(s.conns, c)
+	delete(s.conns, w)
 	s.mu.Unlock()
 }
 
@@ -59,7 +69,9 @@ func (o *Outbound) CloseAll() {
 	conns := s.conns
 	s.conns = nil
 	s.mu.Unlock()
-	for c := range conns {
-		c.Close()
+	for w := range conns {
+		if c := w.Value(); c != nil {
+			c.Close()
+		}
 	}
 }
