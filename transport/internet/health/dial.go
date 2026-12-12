@@ -21,6 +21,9 @@ import (
 // A UDP destination (a datagram flow carried by the proxy) gets no stall watch, since no reply is
 // normal there; it is watched for downlink gaps instead (udp.go).
 func (o *Outbound) Dial(ctx context.Context, udp bool, dial func(context.Context) (stat.Connection, error), up, down stats.Counter) (stat.Connection, error) {
+	if o.isClosed() {
+		return nil, ErrOutboundClosed
+	}
 	p := &probe{o: o}
 	conn, err := dial(context.WithValue(ctx, probeKey{}, p))
 	if err != nil {
@@ -77,6 +80,10 @@ func SystemDialed(ctx context.Context, conn net.Conn, err error) (net.Conn, erro
 		p.fail(err)
 		return conn, err
 	}
+	if p.o.isClosed() {
+		conn.Close()
+		return nil, ErrOutboundClosed
+	}
 	tc, isTCP := conn.(*net.TCPConn)
 	if !isTCP && !isSocket(conn) {
 		// dialerProxy hands back a pipe to another outbound before anything connected; that outbound's own
@@ -87,7 +94,12 @@ func SystemDialed(ctx context.Context, conn net.Conn, err error) (net.Conn, erro
 	if !isTCP || p.o.kind != KindStream {
 		return conn, err
 	}
-	return newTCPConn(p.o, tc), nil
+	c := newTCPConn(p.o, tc).(*tcpConn)
+	if !p.o.track(c) { // CloseAll ran since the check above
+		c.Close()
+		return nil, ErrOutboundClosed
+	}
+	return c, nil
 }
 
 // isSocket tells a system UDP socket that DialSystem returns from a pipe or any other stand-in.

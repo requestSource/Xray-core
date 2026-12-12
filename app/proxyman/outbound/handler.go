@@ -366,6 +366,7 @@ func (h *Handler) Start() error {
 func (h *Handler) Close() error {
 	common.Close(h.mux)
 	common.Close(h.proxy)
+	h.health.CloseAll() // sessions on uncancelled contexts would hold the server sockets until idle
 	return nil
 }
 

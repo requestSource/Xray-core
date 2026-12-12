@@ -91,6 +91,7 @@ func (c *tcpConn) Close() error {
 		c.sample()
 		c.closed = true
 		c.mu.Unlock()
+		c.o.untrack(c)
 		if tcpInfoSupported {
 			w := weak.Make(c)
 			unregister(func() { delete(registry.socks, w) })

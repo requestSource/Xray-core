@@ -95,6 +95,8 @@ type Outbound struct {
 	// so a stream outbound over UDP (kcp, XHTTP h3) does not show them as measured zero
 	tcpOnce sync.Once
 	reg     func(string) stats.Counter
+
+	socks sockets // open system TCP sockets, closed by CloseAll
 }
 
 // enableTCP registers rst_midstream and, where TCP info can be read (SIO_TCP_INFO, Linux TCP_INFO),
@@ -186,6 +188,9 @@ func probeFrom(ctx context.Context) *probe {
 }
 
 func (p *probe) fail(err error) {
+	if p.o.isClosed() {
+		return // our own close, not a failure of the network
+	}
 	class, ok := classify(err, p.rawUp.Load())
 	if ok && p.settled.CompareAndSwap(false, true) {
 		p.o.dialFail[class].Add(1)
