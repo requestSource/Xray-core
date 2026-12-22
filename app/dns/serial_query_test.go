@@ -12,11 +12,12 @@ import (
 )
 
 type scriptedServer struct {
+	name  string
 	err   error
 	asked int
 }
 
-func (*scriptedServer) Name() string         { return "fake" }
+func (s *scriptedServer) Name() string       { return s.name }
 func (*scriptedServer) IsDisableCache() bool { return true }
 func (s *scriptedServer) QueryIP(context.Context, string, dns.IPOption) ([]net.IP, uint32, error) {
 	s.asked++
@@ -33,12 +34,15 @@ func (noIPs) FilterIPs(ips []net.IP) ([]net.IP, []net.IP) { return nil, ips }
 // Only a definite "no such record" ends the walk through the servers.
 func TestSerialQueryStopsAtDefiniteAnswer(t *testing.T) {
 	both := dns.IPOption{IPv4Enable: true, IPv6Enable: true}
-	v6 := dns.IPOption{IPv6Enable: true}
+	v4, v6 := dns.IPOption{IPv4Enable: true}, dns.IPOption{IPv6Enable: true}
 	for name, c := range map[string]struct {
 		err        error
 		option     dns.IPOption
 		ownDomains bool
 		filter     geodata.IPMatcher
+		only       *dns.IPOption // the server's own queryStrategy
+		system     bool
+		server     string
 		goesOn     bool
 	}{
 		"no record":                         {err: dns.ErrEmptyResponse, option: both},
@@ -49,15 +53,23 @@ func TestSerialQueryStopsAtDefiniteAnswer(t *testing.T) {
 		"timeout":                           {err: context.DeadlineExceeded, option: both, goesOn: true},
 		"addresses filtered out":            {option: both, filter: noIPs{}, goesOn: true},
 		"empty behind a filter":             {err: dns.ErrEmptyResponse, option: both, filter: noIPs{}, goesOn: true},
+		"IPv4 server asked for AAAA":        {option: v6, only: &v4, goesOn: true},
+		"IPv4 server, no A, both wanted":    {err: dns.ErrEmptyResponse, option: both, only: &v4, goesOn: true},
+		"IPv4 server, no A, A wanted":       {err: dns.ErrEmptyResponse, option: v4, only: &v4},
+		"strategy of the system":            {err: dns.ErrEmptyResponse, option: both, system: true, goesOn: true},
+		"FakeDNS":                           {err: dns.ErrEmptyResponse, option: both, server: "FakeDNS", goesOn: true},
 		"own domains, no such name":         {err: dns.RCodeError(3), option: both, ownDomains: true, goesOn: true},
 		"own domains, no such name, no A":   {err: dns.RCodeError(3), option: v6, ownDomains: true},
 		"own domains, no record, AAAA only": {err: dns.ErrEmptyResponse, option: v6, ownDomains: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			first, second := &scriptedServer{err: c.err}, &scriptedServer{}
+			first, second := &scriptedServer{name: c.server, err: c.err}, &scriptedServer{}
 			client := func(s Server) *Client { return &Client{server: s, timeoutMs: time.Second, ipOption: &both} }
 			a, b := client(first), client(second)
-			a.expectedIPs = c.filter
+			a.expectedIPs, a.checkSystem = c.filter, c.system
+			if c.only != nil {
+				a.ipOption = c.only
+			}
 			s := &DNS{ctx: context.Background(), ipOption: &both, clients: []*Client{a, b}}
 			if c.ownDomains { // as if chosen by its domain list
 				a.skipFallback = true
@@ -68,9 +80,6 @@ func TestSerialQueryStopsAtDefiniteAnswer(t *testing.T) {
 				s.domainMatcher, s.matcherInfos = m, []*DomainMatcherInfo{{clientIdx: 0}}
 			}
 			ips, _, err := s.serialQuery("example.com", c.option)
-			if first.asked != 1 {
-				t.Fatalf("first server asked %d times", first.asked)
-			}
 			if got := second.asked == 1; got != c.goesOn {
 				t.Errorf("asked the next server: %v, want %v", got, c.goesOn)
 			}

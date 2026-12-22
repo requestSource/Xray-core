@@ -404,11 +404,16 @@ func mergeQueryErrors(domain string, errs []error) error {
 }
 
 // definite reports whether err is the server's word that there is no such
-// record, so that asking the next server would only cost time. Two kinds of
-// servers are not taken at their word: one with a filter on the addresses, whose
-// answer may have had some, and one kept for its own domains (skipFallback),
-// which may be bound to hide a name. The latter is believed about AAAA only.
+// record, so that asking the next server would only cost time. Not taken at
+// their word are a server with a filter on the addresses, whose answer may have
+// had some, one kept for its own domains (skipFallback), which may be bound to
+// hide a name and is believed about AAAA only, one that its queryStrategy keeps
+// from asking for all that option wants, and FakeDNS, which asks nobody.
 func definite(c *Client, option dns.IPOption, err error) bool {
+	if c.checkSystem || option.IPv4Enable && !c.ipOption.IPv4Enable || option.IPv6Enable && !c.ipOption.IPv6Enable ||
+		strings.EqualFold(c.Name(), "FakeDNS") {
+		return false
+	}
 	if c.expectedIPs != nil || c.unexpectedIPs != nil || c.skipFallback && option.IPv4Enable {
 		return false
 	}
