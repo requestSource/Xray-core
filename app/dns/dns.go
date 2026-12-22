@@ -16,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/features/dns"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // DNS is a DNS rely server.
@@ -402,6 +403,18 @@ func mergeQueryErrors(domain string, errs []error) error {
 	return errors.New("returning nil for domain ", domain).Base(noRNF)
 }
 
+// definite reports whether err is the server's word that there is no such
+// record, so that asking the next server would only cost time. Two kinds of
+// servers are not taken at their word: one with a filter on the addresses, whose
+// answer may have had some, and one kept for its own domains (skipFallback),
+// which may be bound to hide a name. The latter is believed about AAAA only.
+func definite(c *Client, option dns.IPOption, err error) bool {
+	if c.expectedIPs != nil || c.unexpectedIPs != nil || c.skipFallback && option.IPv4Enable {
+		return false
+	}
+	return go_errors.Is(err, dns.ErrEmptyResponse) || dns.RCodeFromError(err) == uint16(dnsmessage.RCodeNameError)
+}
+
 func (s *DNS) serialQuery(domain string, option dns.IPOption) ([]net.IP, uint32, error) {
 	var errs []error
 	for _, client := range s.sortClients(domain) {
@@ -419,6 +432,9 @@ func (s *DNS) serialQuery(domain string, option dns.IPOption) ([]net.IP, uint32,
 		errors.LogInfoInner(s.ctx, err, "failed to lookup ip for domain ", domain, " at server ", client.Name(), " in serial query mode")
 		if err == nil {
 			err = dns.ErrEmptyResponse
+		}
+		if definite(client, option, err) {
+			return nil, 0, err
 		}
 		errs = append(errs, err)
 	}
