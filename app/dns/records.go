@@ -87,6 +87,7 @@ func (s *DoHNameServer) queryRecords(ctx context.Context, fqdn string, qType dns
 		Questions: []dnsmessage.Question{{Name: name, Type: qType, Class: dnsmessage.ClassINET}},
 	}
 	if opt := genEDNS0Options(s.clientIP, int(crypto.RandBetween(100, 300))); opt != nil {
+		opt.Header.Class = 65535 // these answers can be long, and HTTPS has no datagram to fit into
 		msg.Additionals = append(msg.Additionals, *opt)
 	}
 	b, err := dns_proto.PackMessage(msg)
@@ -110,6 +111,9 @@ func (s *DoHNameServer) queryRecords(ctx context.Context, fqdn string, qType dns
 	errors.LogDebug(ctx, s.Name(), " got answer: ", fqdn, " ", qType, " ", resp.RCode, " ", time.Since(start))
 	if resp.RCode != dnsmessage.RCodeSuccess {
 		return nil, dns.RCodeError(resp.RCode)
+	}
+	if resp.Truncated {
+		return nil, errors.New("truncated answer for ", fqdn, " ", qType)
 	}
 	// Only the records asked for and the aliases that lead to them: our query
 	// has the DNSSEC bit set, so signatures come along that nobody asked for.

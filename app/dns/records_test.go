@@ -21,6 +21,7 @@ type dohStub struct {
 	rCode   dnsmessage.RCode
 	answers []dnsmessage.Resource
 	silent  bool
+	cut     bool
 	asked   atomic.Int32
 	last    atomic.Pointer[dnsmessage.Message]
 }
@@ -39,7 +40,7 @@ func (d *dohStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := (&dnsmessage.Message{
-		Header:    dnsmessage.Header{ID: q.ID, Response: true, RCode: d.rCode},
+		Header:    dnsmessage.Header{ID: q.ID, Response: true, RCode: d.rCode, Truncated: d.cut},
 		Questions: q.Questions,
 		Answers:   d.answers,
 	}).Pack()
@@ -117,6 +118,8 @@ func TestLookupRecordsOrder(t *testing.T) {
 		"first has no record":                     {a: &dohStub{}, b: &dohStub{answers: second}, empty: true},
 		"first refuses":                           {a: &dohStub{rCode: refused}, b: &dohStub{answers: second}, target: "second.example.com.", asksSecond: true},
 		"first is silent":                         {a: &dohStub{silent: true}, b: &dohStub{answers: second}, target: "second.example.com.", asksSecond: true},
+		"first cuts its answer":                   {a: &dohStub{answers: first, cut: true}, b: &dohStub{answers: second}, target: "second.example.com.", asksSecond: true},
+		"first cuts it to nothing":                {a: &dohStub{cut: true}, b: &dohStub{rCode: refused}, rCode: 5, asksSecond: true},
 		"both fail":                               {a: &dohStub{rCode: refused}, b: &dohStub{rCode: failure}, rCode: 2, asksSecond: true},
 		"own domains: has it":                     {ownDomains: true, a: &dohStub{answers: first}, b: &dohStub{answers: second}, target: "first.example.com."},
 		"own domains: no name, other has it":      {ownDomains: true, a: &dohStub{rCode: noName}, b: &dohStub{answers: second}, target: "second.example.com.", asksSecond: true},
@@ -161,7 +164,7 @@ func TestLookupRecordsKeepsOnlyWhatWasAsked(t *testing.T) {
 		t.Fatalf("got %v, %v", records, err)
 	}
 	q := d.last.Load()
-	if len(q.Questions) != 1 || q.Questions[0].Name.String() != srvName || q.Questions[0].Type != dnsmessage.TypeSRV || !q.RecursionDesired || len(q.Additionals) != 1 {
+	if len(q.Questions) != 1 || q.Questions[0].Name.String() != srvName || q.Questions[0].Type != dnsmessage.TypeSRV || !q.RecursionDesired || len(q.Additionals) != 1 || q.Additionals[0].Header.Class != 65535 {
 		t.Errorf("query on the wire: %v", q)
 	}
 
