@@ -75,6 +75,7 @@ type Handler struct {
 	client          dns.Client
 	fdns            dns.FakeDNSEngine
 	ownLinkVerifier ownLinkVerifier
+	recordClient    recordClient
 	rewriteServer   net.Destination
 	timeout         time.Duration
 	rules           []*DNSRule
@@ -86,6 +87,9 @@ func (h *Handler) Init(config *Config, dnsClient dns.Client, policyManager polic
 
 	if v, ok := dnsClient.(ownLinkVerifier); ok {
 		h.ownLinkVerifier = v
+	}
+	if v, ok := dnsClient.(recordClient); ok {
+		h.recordClient = v
 	}
 
 	if config.RewriteServer != nil {
@@ -264,9 +268,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, d internet.
 					return err
 				}
 			case RuleAction_Hijack:
+				limit := replyLimit(b.Bytes(), srcNetwork)
 				b.Release()
-				if qType != dnsmessage.TypeA && qType != dnsmessage.TypeAAAA {
-					errors.LogError(ctx, "can only hijack A/AAAA records")
+				if h.canHijackRecords(qType) {
+					go h.handleRecordQuery(id, qType, domain, limit, srcNetwork, writer, timer)
+				} else if qType != dnsmessage.TypeA && qType != dnsmessage.TypeAAAA {
+					errors.LogError(ctx, "can only hijack A/AAAA/MX/TXT/SRV records")
 					if err := h.rejectNonIPQuery(id, qType, domain, writer, rCode); err != nil {
 						return err
 					}
