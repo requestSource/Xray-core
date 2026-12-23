@@ -43,6 +43,7 @@ func TestSerialQueryStopsAtDefiniteAnswer(t *testing.T) {
 		only       *dns.IPOption // the server's own queryStrategy
 		system     bool
 		server     string
+		next       string
 		goesOn     bool
 	}{
 		"no record":                         {err: dns.ErrEmptyResponse, option: both},
@@ -58,12 +59,14 @@ func TestSerialQueryStopsAtDefiniteAnswer(t *testing.T) {
 		"IPv4 server, no A, A wanted":       {err: dns.ErrEmptyResponse, option: v4, only: &v4},
 		"strategy of the system":            {err: dns.ErrEmptyResponse, option: both, system: true, goesOn: true},
 		"FakeDNS":                           {err: dns.ErrEmptyResponse, option: both, server: "FakeDNS", goesOn: true},
+		"FakeDNS comes next":                {err: dns.RCodeError(3), option: dns.IPOption{IPv4Enable: true, FakeEnable: true}, next: "FakeDNS", goesOn: true},
+		"FakeDNS comes next, not wanted":    {err: dns.RCodeError(3), option: v4, next: "FakeDNS"},
 		"own domains, no such name":         {err: dns.RCodeError(3), option: both, ownDomains: true, goesOn: true},
 		"own domains, no such name, no A":   {err: dns.RCodeError(3), option: v6, ownDomains: true},
 		"own domains, no record, AAAA only": {err: dns.ErrEmptyResponse, option: v6, ownDomains: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			first, second := &scriptedServer{name: c.server, err: c.err}, &scriptedServer{}
+			first, second := &scriptedServer{name: c.server, err: c.err}, &scriptedServer{name: c.next}
 			client := func(s Server) *Client { return &Client{server: s, timeoutMs: time.Second, ipOption: &both} }
 			a, b := client(first), client(second)
 			a.expectedIPs, a.checkSystem = c.filter, c.system

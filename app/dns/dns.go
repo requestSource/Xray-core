@@ -420,9 +420,21 @@ func definite(c *Client, option dns.IPOption, err error) bool {
 	return go_errors.Is(err, dns.ErrEmptyResponse) || dns.RCodeFromError(err) == uint16(dnsmessage.RCodeNameError)
 }
 
+// fakeDNSIn reports whether FakeDNS is among the clients: it has an address for
+// a name that no real server knows.
+func fakeDNSIn(clients []*Client) bool {
+	for _, c := range clients {
+		if strings.EqualFold(c.Name(), "FakeDNS") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *DNS) serialQuery(domain string, option dns.IPOption) ([]net.IP, uint32, error) {
 	var errs []error
-	for _, client := range s.sortClients(domain) {
+	clients := s.sortClients(domain)
+	for i, client := range clients {
 		if !option.FakeEnable && strings.EqualFold(client.Name(), "FakeDNS") {
 			errors.LogDebug(s.ctx, "skip DNS resolution for domain ", domain, " at server ", client.Name())
 			continue
@@ -438,7 +450,7 @@ func (s *DNS) serialQuery(domain string, option dns.IPOption) ([]net.IP, uint32,
 		if err == nil {
 			err = dns.ErrEmptyResponse
 		}
-		if definite(client, option, err) {
+		if definite(client, option, err) && !(option.FakeEnable && fakeDNSIn(clients[i+1:])) {
 			return nil, 0, err
 		}
 		errs = append(errs, err)
