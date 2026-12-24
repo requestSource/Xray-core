@@ -10,6 +10,7 @@ import (
 	go_errors "errors"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -82,17 +83,34 @@ func NewTun(options *Config) (Tun, error) {
 	return tun, nil
 }
 
-func open(name, desc string) (*wintun.Adapter, error) {
-	// generate a deterministic GUID from the adapter name
+// tunGUIDEnvKey names the GUID the adapter is created with. Windows may refuse
+// a GUID for a minute and more after its last adapter went away, so a parent
+// that starts one core after another hands out a different one each time.
+const tunGUIDEnvKey = "XRAY_TUN_GUID"
+
+// adapterGUID is the GUID from the environment, or without one a GUID derived
+// from the adapter name.
+func adapterGUID(name string) windows.GUID {
+	if s := os.Getenv(tunGUIDEnvKey); s != "" {
+		guid, err := windows.GUIDFromString(s)
+		if err == nil {
+			return guid
+		}
+		errors.LogWarningInner(context.Background(), err, "ignoring ", tunGUIDEnvKey)
+	}
 	id := md5.Sum([]byte(name))
-	guid := (*windows.GUID)(unsafe.Pointer(&id[0]))
+	return *(*windows.GUID)(unsafe.Pointer(&id[0]))
+}
+
+func open(name, desc string) (*wintun.Adapter, error) {
+	guid := adapterGUID(name)
 	// try to open existing adapter by name
 	adapter, err := wintun.OpenAdapter(name)
 	if err == nil {
 		return adapter, nil
 	}
 	// try to create adapter anew
-	adapter, err = wintun.CreateAdapter(name, desc, guid)
+	adapter, err = wintun.CreateAdapter(name, desc, &guid)
 	if err == nil {
 		return adapter, nil
 	}
