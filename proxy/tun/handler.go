@@ -128,6 +128,30 @@ func (t *Handler) Init(ctx context.Context, pm policy.Manager, dispatcher routin
 	return nil
 }
 
+// bindOutbound is the dialer controller of autoOutboundsInterface. Loopback
+// needs no interface, so it also works while there is none.
+func bindOutbound(network, address string, c syscall.RawConn) error {
+	addrPort, _ := netip.ParseAddrPort(address)
+	if addrPort.Addr().IsLoopback() || strings.HasPrefix(strings.ToLower(address), "localhost:") {
+		return nil
+	}
+	iface := updater.Get()
+	if iface == nil {
+		errors.LogInfo(context.Background(), "[tun] falied to set interface > iface == nil")
+		return errors.New("iface not found")
+	}
+	var controlErr, sockErr error
+	controlErr = c.Control(func(fd uintptr) {
+		if err := setinterface(network, address, fd, iface); err != nil {
+			sockErr = errors.New("[tun] falied to set interface").Base(err)
+		}
+	})
+	if sockErr != nil {
+		return sockErr
+	}
+	return controlErr
+}
+
 func (t *Handler) Start() error {
 	tunName := t.config.Name
 	tunInterface, err := NewTun(t.config)
@@ -146,29 +170,7 @@ func (t *Handler) Start() error {
 		}
 		updater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
 		updater.Update()
-		internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
-			iface := updater.Get()
-			if iface == nil {
-				errors.LogInfo(context.Background(), "[tun] falied to set interface > iface == nil")
-				return errors.New("iface not found")
-			}
-			var controlErr, sockErr error
-			controlErr = c.Control(func(fd uintptr) {
-				addrPort, _ := netip.ParseAddrPort(address)
-				// skip loopback
-				if addrPort.Addr().IsLoopback() || strings.HasPrefix(strings.ToLower(address), "localhost:") {
-					return
-				}
-				err := setinterface(network, address, fd, iface)
-				if err != nil {
-					sockErr = errors.New("[tun] falied to set interface").Base(err)
-				}
-			})
-			if sockErr != nil {
-				return sockErr
-			}
-			return controlErr
-		})
+		internet.RegisterDialerController(bindOutbound)
 	}
 
 	errors.LogInfo(t.ctx, tunName, " created")
