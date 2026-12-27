@@ -660,7 +660,7 @@ func setinterface(network, address string, fd uintptr, iface *net.Interface) err
 
 func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, error) {
 	if fixedName != "" {
-		return net.InterfaceByName(fixedName)
+		return namedInterface(tunIndex, fixedName)
 	}
 
 	r, err := winipcfg.GetIPForwardTable2(windows.AF_UNSPEC)
