@@ -232,6 +232,9 @@ func (h *Handler) followInterface() {
 		h.bind.outliveCtx()
 		if err := h.dev.BindUpdate(); err != nil {
 			errors.LogWarningInner(context.Background(), err, "failed to move to the new interface")
+			// The old socket is closed already. Down, so that the next
+			// connection's Up opens one: on a device that is up it does nothing.
+			_ = h.dev.Down()
 		}
 	})
 }

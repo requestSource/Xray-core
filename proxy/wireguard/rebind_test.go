@@ -83,10 +83,16 @@ func TestTunnelMovesToOtherInterface(t *testing.T) {
 	}
 	blocked := newblockup(clientTun)
 	var opened atomic.Int32
+	var refuse atomic.Bool
+	refused := make(chan struct{}, 10)
 	first := new(atomic.Bool)
 	b := &bind{listenFunc: func(ctx context.Context) (net.PacketConn, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if refuse.Load() {
+			refused <- struct{}{}
+			return nil, errors.New("the new card has no address yet")
 		}
 		gone := new(atomic.Bool)
 		if opened.Add(1) == 1 {
@@ -144,10 +150,34 @@ func TestTunnelMovesToOtherInterface(t *testing.T) {
 		t.Fatalf("%d sockets opened, want 2", n)
 	}
 
+	// The card is there, but no socket can be opened on it yet. The next
+	// connection opens it, and the ones in the tunnel go on too.
+	refuse.Store(true)
+	internet.InterfaceChanged()
+	select {
+	case <-refused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no socket was asked for")
+	}
+	if err := h.up(context.Background()); err == nil {
+		t.Fatal("up without a socket")
+	}
+	refuse.Store(false)
+	if err := h.up(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	echo("open connection after a failed change")
+	open := conn
+	if conn, err = clientNet.Dial("tcp", "10.9.0.1:7"); err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	echo("new connection after a failed change")
+
 	h.Close()
 	internet.InterfaceChanged() // nobody there any more
 	time.Sleep(50 * time.Millisecond)
-	if n := opened.Load(); n != 2 {
+	if n := opened.Load(); n != 3 {
 		t.Fatalf("a closed outbound opened a socket")
 	}
 }
