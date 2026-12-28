@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
+	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/sys/windows"
 )
 
@@ -99,6 +101,48 @@ func TestNamedCardGoneAndBack(t *testing.T) {
 	c.set(13, "Ethernet", true)
 	c.routes = all
 	wantCard(t, "named card back", u, 13)
+}
+
+// Sockets that live on hear of every change of the card, and of nothing else.
+func TestCardChangeIsTold(t *testing.T) {
+	c, u := pc(t)
+	told := make(chan struct{}, 10)
+	stop := internet.OnInterfaceChange(func() { told <- struct{}{} })
+	defer stop()
+	want := func(when string, n int) {
+		t.Helper()
+		for range n {
+			select {
+			case <-told:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: not told", when)
+			}
+		}
+		select {
+		case <-told:
+			t.Fatalf("%s: told without a change", when)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	all := c.routes
+	wantCard(t, "first", u, 13)
+	want("first", 0)
+	wantCard(t, "nothing new", u, 13)
+	want("nothing new", 0)
+
+	c.remove(13)
+	c.routes = []defaultRoute{all[0], all[2]}
+	wantCard(t, "card gone", u, 19)
+	want("card gone", 1)
+
+	c.remove(19)
+	c.routes = all[:1]
+	wantCard(t, "no card", u, 0)
+	want("no card", 0)
+	c.set(19, "Ethernet 2", true)
+	c.routes = []defaultRoute{all[0], all[2]}
+	wantCard(t, "the same card back", u, 19)
+	want("the same card back", 1)
 }
 
 func TestNamedCardDown(t *testing.T) {

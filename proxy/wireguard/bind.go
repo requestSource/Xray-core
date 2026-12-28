@@ -36,6 +36,14 @@ func (b *bind) SetCtx(ctx context.Context) {
 	b.ctx = ctx
 }
 
+// outliveCtx keeps what the context carries, but not its end: the connection it
+// came from may be over when Open runs again.
+func (b *bind) outliveCtx() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ctx = context.WithoutCancel(b.ctx)
+}
+
 func (b *bind) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint16, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

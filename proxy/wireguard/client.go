@@ -43,6 +43,8 @@ type Handler struct {
 	mu    sync.Mutex
 	// healthStop ends the net health polling of the device (fork, policy.system.statsHealth)
 	healthStop func()
+	// followStop ends followInterface
+	followStop func()
 }
 
 func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
@@ -213,7 +215,25 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 			h.healthStop = o.TrackWG(h.ipcGet)
 		}
 	}
+	h.followInterface()
 	return h, nil
+}
+
+// followInterface opens the UDP socket anew when Xray's own sockets get another
+// interface: the one in use stays bound to an interface that may be gone. The
+// tunnel and the connections in it go on, the peer follows the new address.
+func (h *Handler) followInterface() {
+	h.followStop = internet.OnInterfaceChange(func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.dev == nil {
+			return
+		}
+		h.bind.outliveCtx()
+		if err := h.dev.BindUpdate(); err != nil {
+			errors.LogWarningInner(context.Background(), err, "failed to move to the new interface")
+		}
+	})
 }
 
 func (h *Handler) ipcGet() (string, error) {
@@ -318,6 +338,9 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 func (h *Handler) Close() (err error) {
 	if h.healthStop != nil {
 		h.healthStop()
+	}
+	if h.followStop != nil {
+		h.followStop()
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

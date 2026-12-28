@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type InterfaceUpdater struct {
@@ -14,6 +15,7 @@ type InterfaceUpdater struct {
 	tunIndex  int
 	fixedName string
 	iface     *net.Interface
+	started   bool // had an interface before
 }
 
 var updater *InterfaceUpdater
@@ -47,5 +49,10 @@ func (updater *InterfaceUpdater) Update() {
 	}
 
 	updater.iface = got
+	// Also when the same one comes back: what was opened meanwhile has failed.
+	if updater.started {
+		internet.InterfaceChanged()
+	}
+	updater.started = true
 	errors.LogInfo(context.Background(), "[tun] update interface ", got.Name, " ", got.Index)
 }
